@@ -15,6 +15,7 @@ Early, and tested on one computer only: an Intel Core i9-10900KF with a Radeon R
 | METAL SLUG 3 | plays |
 | Quake (2021) | plays, in DirectX 11 mode |
 | Dumpster Gang (Unreal Engine) | plays, without volumetric fog |
+| Battlezone: Combat Commander | plays, only a short session so far |
 
 What does not work:
 
@@ -57,10 +58,24 @@ There is no installer, so it has to be built. You need Xcode's command line tool
        tools/setup-intel.sh install
 
    This changes `/Applications/Steam.app` and signs it ad hoc. An untouched copy is kept in
-   `~/Library/Application Support/notproton/backups`.
+   `~/Library/Application Support/notproton/backups`. The library itself stays outside Steam.app,
+   so installing a newer build does not sign Steam again.
 
 Windows games in the library then have an Install button. `tools/setup-intel.sh uninstall` puts
 Steam back and removes the engine and the bridge, and leaves games and saves alone.
+
+## Controllers
+
+Games see a controller as an Xbox pad. For the ones that read a PlayStation controller
+themselves, start Steam with `NOTPROTON_RAW_CONTROLLERS=1`.
+
+Steam Input (button remapping, the desktop layout) needs Steam allowed in System Settings >
+Privacy & Security > Accessibility. Without it games read the controller directly. macOS ties
+that permission to the signature, so after `tools/setup-intel.sh install` says that Steam.app has
+a new signature, remove Steam from that list and add it again.
+
+If the Home button opens the Games folder in Launchpad instead of Big Picture, turn off "Press
+Home button to open Launchpad" in System Settings > Game Controllers.
 
 ## When a game does not work
 

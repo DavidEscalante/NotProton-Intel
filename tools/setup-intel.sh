@@ -14,7 +14,10 @@ support="$HOME/Library/Application Support/notproton"
 steam_data="$HOME/Library/Application Support/Steam"
 app="${STEAM_APP:-/Applications/Steam.app}"
 plist="$app/Contents/Info.plist"
-dylib="$app/Contents/MacOS/notproton.dylib"
+# Outside Steam.app, so that a new build does not change Steam's signature. macOS ties the
+# Accessibility permission Steam Input needs to that signature.
+dylib="$support/notproton.dylib"
+old_dylib="$app/Contents/MacOS/notproton.dylib"
 backup="$support/backups"
 tool=notproton-intel
 pb=/usr/libexec/PlistBuddy
@@ -34,7 +37,7 @@ install_all() {
   [ -f "$plist" ] || die "There is no Steam at $app"
   need_steam_closed
   existing=$("$pb" -c 'Print :LSEnvironment:DYLD_INSERT_LIBRARIES' "$plist" 2>/dev/null || true)
-  [ -z "$existing" ] || [ "$existing" = "$dylib" ] || die "Steam already loads something else: $existing"
+  [ -z "$existing" ] || [ "$existing" = "$dylib" ] || [ "$existing" = "$old_dylib" ] || die "Steam already loads something else: $existing"
 
   mkdir -p "$support/signatures/macos.x86_64" "$backup"
   cp -f "$repo"/signatures/macos.x86_64/*.json "$support/signatures/macos.x86_64/"
@@ -50,14 +53,22 @@ install_all() {
     cp -Rp "$app" "$backup/Steam.app"
     say "kept an untouched copy of Steam.app in $backup"
   fi
-  cp -f "$repo/out/notproton.dylib" "$dylib"
-  "$pb" -c 'Add :LSEnvironment dict' "$plist" 2>/dev/null || true
-  "$pb" -c 'Delete :LSEnvironment:DYLD_INSERT_LIBRARIES' "$plist" 2>/dev/null || true
-  "$pb" -c "Add :LSEnvironment:DYLD_INSERT_LIBRARIES string $dylib" "$plist"
-  sign "$dylib"
-  sign "$app/Contents/MacOS/steam_osx"
-  sign "$app"
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+  cp -f "$repo/out/notproton.dylib" "$dylib.new"
+  sign "$dylib.new"
+  mv -f "$dylib.new" "$dylib"
+  if [ "$existing" = "$dylib" ] && [ ! -e "$old_dylib" ] && codesign --verify "$app" 2>/dev/null; then
+    say "Steam.app is already set up, left as it is"
+  else
+    rm -f "$old_dylib"
+    "$pb" -c 'Add :LSEnvironment dict' "$plist" 2>/dev/null || true
+    "$pb" -c 'Delete :LSEnvironment:DYLD_INSERT_LIBRARIES' "$plist" 2>/dev/null || true
+    "$pb" -c "Add :LSEnvironment:DYLD_INSERT_LIBRARIES string $dylib" "$plist"
+    sign "$app/Contents/MacOS/steam_osx"
+    sign "$app"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+    say "Steam.app has a new signature. For controllers, turn Steam off and on again in"
+    say "System Settings > Privacy & Security > Accessibility, or remove it there and add it."
+  fi
   say "installed. Open Steam the normal way."
 }
 
@@ -75,17 +86,21 @@ uninstall_all() {
   rm -f "$steam_data/compatibilitytools.d/$tool"/{compatibilitytool.vdf,toolmanifest.vdf,run,flavor,build}
   rmdir "$steam_data/compatibilitytools.d/$tool" 2>/dev/null || true
   rm -rf "${support:?}/signatures" "$support/tools" "$support/engine" "$support/bridge" \
-    "$support/iconmaker" "$support/appinfo" "$support/overlay-shim.dylib" "$backup"
+    "$support/iconmaker" "$support/appinfo" "$support/overlay-shim.dylib" "$dylib" "$backup"
   say "uninstalled. Games and saves in $steam_data/steamapps are untouched."
 }
 
 status_all() {
-  if [ -f "$dylib" ]; then say "Steam.app carries the dylib"; else say "Steam.app is untouched or missing"; fi
+  if [ "$("$pb" -c 'Print :LSEnvironment:DYLD_INSERT_LIBRARIES' "$plist" 2>/dev/null)" = "$dylib" ]; then
+    say "Steam.app loads the dylib"
+  else
+    say "Steam.app is untouched, missing or set up by an older version"
+  fi
   say "engine: $(cat "$support/engine/version" 2>/dev/null || echo none)"
   for f in steam.exe steamclient.dll steamclient64.dll tier0_s64.dll vstdlib_s64.dll; do
     [ -f "$support/bridge/$f" ] || say "bridge is missing $f"
   done
-  [ ! -f "$support/notproton.log" ] || grep -E 'hooks installed|signatures .* resolved|error' "$support/notproton.log" | tail -5
+  [ ! -f "$support/notproton.log" ] || grep -E 'hooks installed|signatures .* resolved|input access|error' "$support/notproton.log" | tail -5
 }
 
 case "${1-}" in

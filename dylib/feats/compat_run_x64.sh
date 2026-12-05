@@ -41,7 +41,7 @@ fail() {
   echo "verb=$verb"
   for a in "$@"; do printf '  [%s]\n' "$a"; done
   echo "cwd=$(pwd)"
-  env | grep -E '^(STEAM_COMPAT_|Steam|WINE|DXMT_|MTL_|NOTPROTON_)' | sort || true
+  env | grep -E '^(STEAM_COMPAT_|Steam|SDL_|WINE|DXMT_|MTL_|NOTPROTON_)' | sort || true
 } >> "$log" 2>&1
 
 [ -x "$wine" ] && [ -x "$wineserver" ] \
@@ -71,6 +71,13 @@ export DXMT_LOG_PATH="${DXMT_LOG_PATH:-$STEAM_COMPAT_DATA_PATH}"
 overrides="dxgi,d3d11,d3d10core=b;steamclient,steamclient64=n;lsteamclient=b;winemenubuilder.exe=d"
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}$overrides"
 export STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS}"
+
+# Steam has games ignore the pads it stands in for with its own. It cannot make its own without
+# the Accessibility permission, and then the game would be left with none.
+if [ "${NOTPROTON_INPUT_ACCESS-}" = 0 ] && [ -n "${SDL_GAMECONTROLLER_IGNORE_DEVICES-}" ]; then
+  say "Steam Input has no permission, the game reads the controller itself"
+  unset SDL_GAMECONTROLLER_IGNORE_DEVICES SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT
+fi
 
 # Steam's overlay is a Metal hook that this has not been tried with, so it is opt-in.
 unset DYLD_INSERT_LIBRARIES
@@ -138,18 +145,32 @@ if [ ! -f "$WINEPREFIX/system.reg" ] \
   WINEDLLOVERRIDES="mscoree,mshtml=d;$WINEDLLOVERRIDES" "$wine" wineboot -u >> "$log" 2>&1 8>&- \
     || fail "Windows setup failed" "Wine could not prepare the folder for this game. See notproton-run.log."
   "$wineserver" -w 8>&- || true
+  printf '%s\n' "$engine_id" > "$WINEPREFIX/.notproton-engine"
+  lay_out_profile
+fi
+
+# Wine hands PlayStation and Switch pads to games as they are, and most games only know Xbox
+# pads. With DisableHidraw they all go through SDL and show up as one.
+hidraw_off=1
+[ "${NOTPROTON_RAW_CONTROLLERS-}" != 1 ] || hidraw_off=0
+settings_id="2-$hidraw_off"
+if [ "$(cat "$WINEPREFIX/.notproton-settings" 2>/dev/null)" != "$settings_id" ]; then
   settings="$WINEPREFIX/drive_c/notproton-settings.reg"
   printf '%s\r\n' 'Windows Registry Editor Version 5.00' '' \
     '[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\AeDebug]' '"Auto"="0"' '' \
     '[HKEY_CURRENT_USER\Software\Wine\WineDbg]' '"ShowCrashDialog"=dword:00000000' '' \
+    '[HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\WineBus]' "\"DisableHidraw\"=dword:0000000$hidraw_off" '' \
     '[HKEY_LOCAL_MACHINE\Software\Classes\steam]' '"URL Protocol"=""' '' \
     '[HKEY_LOCAL_MACHINE\Software\Classes\steam\shell\open\command]' \
     '@="\"C:\\Program Files (x86)\\Steam\\steam.exe\" \"%1\""' '' > "$settings"
-  "$wine" reg import 'C:\notproton-settings.reg' >> "$log" 2>&1 8>&- || say "registry settings not imported"
+  if "$wine" reg import 'C:\notproton-settings.reg' >> "$log" 2>&1 8>&-; then
+    printf '%s\n' "$settings_id" > "$WINEPREFIX/.notproton-settings"
+  else
+    say "registry settings not imported"
+  fi
   rm -f "$settings"
+  # Wine only reads the controller setting when it starts.
   "$wineserver" -w 8>&- || true
-  printf '%s\n' "$engine_id" > "$WINEPREFIX/.notproton-engine"
-  lay_out_profile
 fi
 
 place() {
