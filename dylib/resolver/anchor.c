@@ -15,6 +15,7 @@
 static const char *const data_segs[] = {"__DATA_CONST", "__DATA"};
 #define N_DATA_SEGS ((int)(sizeof(data_segs) / sizeof(data_segs[0])))
 
+#if !defined(__x86_64__)
 // AArch64 instruction helpers
 // Decode ADRP: 1 00 10000 immhi(19) Rd(5)  with immlo in bits [30:29].
 // Returns the target page address and writes the destination register to *reg.
@@ -84,6 +85,8 @@ static int is_entry_insn(uintptr_t pc) {
     return 0;
 }
 
+#endif
+
 // Searching for a C-string VA across segments
 static uintptr_t cstring_va(const struct mach_header_64 *mh, intptr_t slide,
                             const char *needle) {
@@ -113,9 +116,13 @@ static uintptr_t cstring_va(const struct mach_header_64 *mh, intptr_t slide,
     return 0;
 }
 
+#if defined(__x86_64__)
+#include "anchor_x64.h"
+#else
 // Finds the code that references `target`. `nth` selects among references in
 // ascending address order, or requires a unique one when 0.
-static uintptr_t xref_to_va(uintptr_t text, size_t text_sz, uintptr_t target,
+static uintptr_t xref_to_va(const struct mach_header_64 *mh, intptr_t slide,
+                            uintptr_t text, size_t text_sz, uintptr_t target,
                             int nth, int indirect) {
     size_t words = text_sz / 4;
     if (words < 2) return 0;
@@ -143,6 +150,7 @@ static uintptr_t xref_to_va(uintptr_t text, size_t text_sz, uintptr_t target,
     }
     return nth > 0 ? 0 : first;
 }
+#endif
 
 // The pointer-sized slot in `seg` holding `a` or, if non-zero, `b`.
 // 0 when absent or ambiguous.
@@ -173,6 +181,7 @@ static uintptr_t uniqued_selector(const char *name) {
 }
 
 
+#if !defined(__x86_64__)
 static uintptr_t containing_fn(const struct mach_header_64 *mh, intptr_t slide,
                               uintptr_t text, size_t text_sz, uintptr_t pc) {
     uintptr_t code, start, end;
@@ -208,7 +217,7 @@ static uintptr_t sole_caller(const struct mach_header_64 *mh, intptr_t slide,
     }
     return found ? containing_fn(mh, slide, text, text_sz, found) : 0;
 }
-
+#endif
 
 #define MAX_CALLER_HOPS 4
 
@@ -227,6 +236,7 @@ static uintptr_t hop_to_caller(const struct mach_header_64 *mh, intptr_t slide,
     return from;
 }
 
+#if !defined(__x86_64__)
 // Nth matching instruction after `start`
 static uintptr_t scan_for_insn(uintptr_t text, size_t text_sz,
                                uintptr_t start,
@@ -279,6 +289,7 @@ static uintptr_t nth_call_target(const struct mach_header_64 *mh, intptr_t slide
     }
     return 0;
 }
+#endif
 
 static uintptr_t walk_call_path(const struct mach_header_64 *mh, intptr_t slide,
                                 uintptr_t fn, uintptr_t text, size_t text_sz,
@@ -295,6 +306,7 @@ static uintptr_t walk_call_path(const struct mach_header_64 *mh, intptr_t slide,
     return np_looks_like_prologue(fn) ? fn : 0;
 }
 
+#if !defined(__x86_64__)
 static uintptr_t sole_insn_pair(const struct mach_header_64 *mh, intptr_t slide,
                                 uintptr_t fn, uintptr_t text, size_t text_sz,
                                 const np_insn_pair_t *p) {
@@ -486,6 +498,7 @@ static uintptr_t sole_fn_by_calls(const struct mach_header_64 *mh, intptr_t slid
     }
     return found;
 }
+#endif
 
 // Public entry point
 uintptr_t np_locate_anchor(const struct mach_header_64 *mh, intptr_t slide,
@@ -550,7 +563,7 @@ uintptr_t np_locate_anchor(const struct mach_header_64 *mh, intptr_t slide,
         target = slot;
     }
 
-    uintptr_t ref = xref_to_va(text_base, text_size, target,
+    uintptr_t ref = xref_to_va(mh, slide, text_base, text_size, target,
                                anchor->nth_xref, anchor->indirect);
     if (!ref) return 0;
 
@@ -638,7 +651,9 @@ static uintptr_t vptr_from_typeinfo(const struct mach_header_64 *mh, intptr_t sl
             if (p[i - 1] != 0) continue;
             uintptr_t fn = p[i + 1];
             if (fn < text || fn >= text + text_sz) continue;
+#if !defined(__x86_64__)
             if (fn & 3) continue;
+#endif
             if (found) return 0;        // more than one primary vtable, give up
             found = base + (i + 1) * sizeof(uintptr_t);
         }

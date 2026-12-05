@@ -10,6 +10,18 @@
 #include <signal.h>
 #include <string.h>
 
+// The register a prehook finds a value in. Both hooked instructions follow a call, so the
+// call's result is in the return register.
+#if defined(__x86_64__)
+typedef np_x64_ctx_t np_ctx_t;
+#define CTX_RESULT(c)      ((c)->r[0])     // rax
+#define CTX_GATE_TOOL(c)   ((c)->r[12])    // r12
+#else
+typedef np_arm64_ctx_t np_ctx_t;
+#define CTX_RESULT(c)      ((c)->general.x[0])
+#define CTX_GATE_TOOL(c)   ((c)->general.x[21])
+#endif
+
 static void *orig_CCompatManager_Init = NULL;
 typedef void *(*fn_CCompatManager_Init)(void *self, void *arg1);
 
@@ -112,7 +124,8 @@ static uint64_t hook_WindowsOnlyLookup(const void *map, const uint32_t *appid,
         return fallback ? *fallback : 0;
     }
     uint64_t found = orig(map, appid, fallback);
-    if ((uint32_t)found || !appid)
+    // Intel leaves the bits above the bool undefined.
+    if ((found & 0xFF) || !appid)
         return found;
     void *mgr = np_compat_manager();
     if (!np_compat_is_windows_only_table(mgr, map))
@@ -149,15 +162,15 @@ void np_hooks_compat_publish_originals(void) {
 }
 
 // Proton converts is only for Linux, so the oslist match fails on macOS and the
-// app shows "Install on Windows". Forcing x0 non-zero takes the from_oslist
+// app shows "Install on Windows". Forcing the result non-zero takes the from_oslist
 // write path.
 static void instrument_oslist_override_gate(void *address, void *ctx_) {
     (void)address;
-    np_arm64_ctx_t *ctx = (np_arm64_ctx_t *)ctx_;
-    if (ctx->general.x[0] != 0)
+    np_ctx_t *ctx = (np_ctx_t *)ctx_;
+    if (CTX_RESULT(ctx) != 0)
         return;
-    ctx->general.x[0] = 1;
-    uint64_t tool = ctx->general.x[21];
+    CTX_RESULT(ctx) = 1;
+    uint64_t tool = CTX_GATE_TOOL(ctx);
     uint32_t appid = (tool && np_plausible_ptr(tool))
                      ? *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_APPID_OFF)) : 0;
     NP_LOG("instrument_oslist_override_gate: appid=%u install platform forced to tool from_oslist", appid);
@@ -173,9 +186,9 @@ static void instrument_oslist_override_gate(void *address, void *ctx_) {
 // directory.
 static void instrument_resolver_local_redirect(void *address, void *ctx_) {
     (void)address;
-    np_arm64_ctx_t *ctx = (np_arm64_ctx_t *)ctx_;
+    np_ctx_t *ctx = (np_ctx_t *)ctx_;
 
-    uint64_t tool = ctx->general.x[0];
+    uint64_t tool = CTX_RESULT(ctx);
     if (!tool || !np_plausible_ptr(tool))
         return;
 
@@ -198,14 +211,14 @@ static void instrument_resolver_local_redirect(void *address, void *ctx_) {
 }
 
 static void *orig_TerminateProcessByPid = NULL;
-typedef int (*fn_TerminateProcessByPid)(int pid);
+typedef bool (*fn_TerminateProcessByPid)(int pid);
 
-static int hook_TerminateProcessByPid(int pid) {
+static bool hook_TerminateProcessByPid(int pid) {
     fn_TerminateProcessByPid orig = (fn_TerminateProcessByPid)orig_TerminateProcessByPid;
-    int ret = orig ? orig(pid) : 0;
+    bool ret = orig && orig(pid);
     if (!orig)
         NP_ERR("hook_TerminateProcessByPid: no original, signalling pid %d directly", pid);
-    if (ret == 0 && pid > 0) {
+    if (!ret && pid > 0) {
         if (kill(pid, SIGTERM) == 0) {
             NP_LOG("hook_TerminateProcessByPid: pid %d has no running application, "
                    "sent SIGTERM to run script for prefix teardown", pid);

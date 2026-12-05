@@ -2,7 +2,11 @@
 #include "usershortcuts.h"
 #include "../core/macho.h"
 #include "../resolver/anchor.h"
+#if defined(__x86_64__)
+#include "../util/x64.h"
+#else
 #include "../util/a64.h"
+#endif
 #include "../util/log.h"
 #include "../util/ptr.h"
 
@@ -51,6 +55,67 @@ static _Atomic uintptr_t g_scan_missed;  // CUser the last scan came up empty on
 
 // Whether a shortcut belongs to Steam Remote Play is the first field the
 // "shortcut changed" event at the end of SetShortcutExe reads.
+#if defined(__x86_64__)
+static int probe_remote(uintptr_t notify, uint32_t *off) {
+    x64_insn_t i;
+    for (uintptr_t pc = notify; pc < notify + NOTIFY_SPAN && x64_decode(pc, &i); pc += i.len) {
+        int tests = !i.map && i.op == 0x83 && i.ext == 7 && i.wide && i.mod != 3 &&
+                    i.index == X64_NONE;                      // CMP m64, imm8
+        if (i.base == X64_RSI && i.disp >= 0 && (tests || x64_is_load(&i, 1))) {
+            *off = (uint32_t)i.disp;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The same reads as on arm64, except that a node is addressed as nodes + index instead of
+// through a register of its own.
+static int read_layout(uintptr_t fn, layout_t *l, int *have_root, int *have_key, int *have_exe,
+                       uintptr_t *notify) {
+    uint32_t holds = 1u << X64_RDI;
+    uint8_t nodes = X64_NONE, value = X64_NONE, dst, src;
+    uintptr_t last_call = 0;
+    x64_insn_t i;
+
+    for (uintptr_t pc = fn; pc < fn + PROBE_SPAN; pc += i.len) {
+        if (!x64_decode(pc, &i)) return 0;
+        int plain = i.index == X64_NONE && i.base < 16 && (holds >> i.base & 1u);
+
+        if (!*have_root && x64_is_load(&i, 0) && plain) {
+            l->root = (uint32_t)i.disp;
+            *have_root = 1;
+            holds &= ~(1u << i.reg);
+        } else if (*have_root && nodes == X64_NONE && x64_is_load(&i, 1) && plain) {
+            l->nodes = (uint32_t)i.disp;
+            nodes = i.reg;
+        } else if (nodes != X64_NONE && !l->stride && !i.map && i.op == 0xC1 && i.ext == 4 &&
+                   i.wide && i.mod == 3) {                    // SHL r64, imm8
+            l->stride = i.imm > 0 && i.imm < 32 ? 1u << i.imm : 0;
+        } else if (nodes != X64_NONE && !*have_key && !i.map && !i.wide && i.mod != 3 &&
+                   (i.op == 0x39 || i.op == 0x3B) && i.base == nodes && i.index != X64_NONE) {
+            l->key = (uint32_t)i.disp;
+            *have_key = 1;
+        } else if (*have_key && value == X64_NONE && !i.map && i.op == 0x8B && i.wide &&
+                   i.mod != 3 && i.base == nodes && i.index != X64_NONE) {
+            l->value = (uint32_t)i.disp;
+            value = i.reg;
+        } else if (value != X64_NONE && !*have_exe && !i.map && i.op == 0x8D && i.wide &&
+                   i.reg == X64_RDI && i.base == value && i.index == X64_NONE) {
+            l->exe = (uint32_t)i.disp;
+            *have_exe = 1;
+        } else if (*have_exe && !i.map && i.op >= 0xB0 && i.op <= 0xB7 && i.imm == 1) {
+            *notify = last_call;                              // MOV r8, 1
+            return 1;
+        } else if (*have_exe && x64_is_call(&i)) {
+            last_call = i.target;
+        } else if (x64_mov_rr(&i, &dst, &src)) {
+            holds = (holds & ~(1u << dst)) | ((holds >> src & 1u) << dst);
+        }
+    }
+    return 0;
+}
+#else
 static int probe_remote(uintptr_t notify, uint32_t *off) {
     for (uintptr_t pc = notify; pc < notify + NOTIFY_SPAN; pc += 4) {
         uint32_t rn, rt;
@@ -59,46 +124,54 @@ static int probe_remote(uintptr_t notify, uint32_t *off) {
     return 0;
 }
 
+static int read_layout(uintptr_t fn, layout_t *l, int *have_root, int *have_key, int *have_exe,
+                       uintptr_t *notify) {
+    uint32_t nodes_reg = NO_REG, node_reg = NO_REG, value_reg = NO_REG;
+    uintptr_t last_bl = 0;
+
+    for (uintptr_t pc = fn; pc < fn + PROBE_SPAN; pc += 4) {
+        uint32_t w = *(const uint32_t *)pc, rd, rn, rt, imm;
+
+        if (!*have_root && a64_ldr_uimm(w, 0, &rn, &rt, &imm) && rn == 0) {
+            l->root = imm;
+            *have_root = 1;
+        } else if (nodes_reg == NO_REG && a64_ldr_uimm(w, 1, &rn, &rt, &imm) && rn == 0) {
+            l->nodes = imm;
+            nodes_reg = rt;
+        } else if (node_reg == NO_REG && nodes_reg != NO_REG &&
+                   a64_add_lsl(w, &rd, &rn, &imm) && rn == nodes_reg) {
+            l->stride = imm < 32 ? 1u << imm : 0;
+            node_reg = rd;
+        } else if (node_reg != NO_REG && !*have_key &&
+                   a64_ldr_uimm(w, 0, &rn, &rt, &imm) && rn == node_reg) {
+            l->key = imm;
+            *have_key = 1;
+        } else if (node_reg != NO_REG && value_reg == NO_REG &&
+                   a64_ldr_uimm(w, 1, &rn, &rt, &imm) && rn == node_reg) {
+            l->value = imm;
+            value_reg = rt;
+        } else if (value_reg != NO_REG && !*have_exe &&
+                   a64_add_imm(w, &rd, &rn, &imm) && rd == 0 && rn == value_reg) {
+            l->exe = imm;
+            *have_exe = 1;
+        } else if (*have_exe && w == MOV_W0_1) {
+            *notify = last_bl;
+            return 1;
+        } else if (*have_exe) {
+            a64_bl(pc, w, &last_bl);
+        }
+    }
+    return 0;
+}
+#endif
+
 static int probe_layout(uintptr_t set_shortcut_exe, uintptr_t text, size_t text_sz) {
     if (!set_shortcut_exe) return 0;
 
     layout_t l = {0};
-    uint32_t nodes_reg = NO_REG, node_reg = NO_REG, value_reg = NO_REG;
     int have_root = 0, have_key = 0, have_exe = 0;
-    uintptr_t last_bl = 0, notify = 0;
-
-    for (uintptr_t pc = set_shortcut_exe; pc < set_shortcut_exe + PROBE_SPAN; pc += 4) {
-        uint32_t w = *(const uint32_t *)pc, rd, rn, rt, imm;
-
-        if (!have_root && a64_ldr_uimm(w, 0, &rn, &rt, &imm) && rn == 0) {
-            l.root = imm;
-            have_root = 1;
-        } else if (nodes_reg == NO_REG && a64_ldr_uimm(w, 1, &rn, &rt, &imm) && rn == 0) {
-            l.nodes = imm;
-            nodes_reg = rt;
-        } else if (node_reg == NO_REG && nodes_reg != NO_REG &&
-                   a64_add_lsl(w, &rd, &rn, &imm) && rn == nodes_reg) {
-            l.stride = imm < 32 ? 1u << imm : 0;
-            node_reg = rd;
-        } else if (node_reg != NO_REG && !have_key &&
-                   a64_ldr_uimm(w, 0, &rn, &rt, &imm) && rn == node_reg) {
-            l.key = imm;
-            have_key = 1;
-        } else if (node_reg != NO_REG && value_reg == NO_REG &&
-                   a64_ldr_uimm(w, 1, &rn, &rt, &imm) && rn == node_reg) {
-            l.value = imm;
-            value_reg = rt;
-        } else if (value_reg != NO_REG && !have_exe &&
-                   a64_add_imm(w, &rd, &rn, &imm) && rd == 0 && rn == value_reg) {
-            l.exe = imm;
-            have_exe = 1;
-        } else if (have_exe && w == MOV_W0_1) {
-            notify = last_bl;
-            break;
-        } else if (have_exe) {
-            a64_bl(pc, w, &last_bl);
-        }
-    }
+    uintptr_t notify = 0;
+    read_layout(set_shortcut_exe, &l, &have_root, &have_key, &have_exe, &notify);
 
     if (notify < text || notify + NOTIFY_SPAN > text + text_sz)
         notify = 0;

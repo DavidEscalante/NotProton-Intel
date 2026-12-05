@@ -23,6 +23,12 @@
 #include <libgen.h>
 #include <dlfcn.h>
 
+#if defined(__x86_64__)
+#define SIGNATURE_DIR "signatures/macos.x86_64"
+#else
+#define SIGNATURE_DIR "signatures/macos.arm64"
+#endif
+
 #define STEAMCLIENT_DYLIB "steamclient.dylib"
 #define STEAMUI_DYLIB     "steamui.dylib"
 #define STEAMSERVICE_DYLIB "steamservice.dylib"
@@ -99,7 +105,7 @@ static void sigdb_path_for(char *buf, size_t buf_size) {
     }
 
     char dir[512];
-    np_support_path(dir, sizeof(dir), home, "signatures/macos.arm64");
+    np_support_path(dir, sizeof(dir), home, SIGNATURE_DIR);
 
     if (pick_latest_sigdb(dir, buf, buf_size) == 0)
         return;

@@ -1,0 +1,84 @@
+# NotProton on Intel Macs
+
+This branch is an unofficial port of [NotProton](https://github.com/NotProtonNot/NotProton) to
+Intel Macs with an AMD GPU. Upstream supports Apple Silicon and CrossOver. This port runs
+natively on x86_64 and uses a free Wine with [DXMT](https://github.com/3Shain/dxmt) instead of
+CrossOver. Please do not report problems with it to the NotProton, DXMT or Whisky projects.
+
+## Status
+
+Early, and tested on one computer only: an Intel Core i9-10900KF with a Radeon RX 6950 XT
+(a Hackintosh), macOS 15.7.5, Steam client build 1794536281.
+
+| Game | Result |
+| --- | --- |
+| METAL SLUG 3 | plays |
+| Quake (2021) | plays, in DirectX 11 mode |
+| Dumpster Gang (Unreal Engine) | plays, without volumetric fog |
+
+What does not work:
+
+- DirectX 12 games, and kernel anti-cheat.
+- Vulkan: the one game tried in Vulkan mode, Quake, drew black.
+- Controller rumble and Steam's CEG DRM, which are not ported. The NotProton app is not either.
+- The Steam overlay is off. `NOTPROTON_OVERLAY=1` turns it on, untested.
+
+DXMT itself calls its support for AMD GPUs experimental.
+
+## Installing
+
+There is no installer, so it has to be built. You need Xcode's command line tools and:
+
+    brew install mingw-w64 bison
+    pip3 install capstone
+
+1. Build the library that goes into Steam:
+
+       make dylib
+
+2. Download `Libraries.tar.gz` (479 MB) from
+   [frankea/Whisky v4.8.7](https://github.com/frankea/Whisky/releases/tag/v4.8.7), which holds
+   Wine 11.19 and DXMT 0.80, and unpack it. Its sha256 is
+   `c0255fda329db7feaf5e6bf1bca4a80236a2f12cd8a48f470517c4162114c372`. Then:
+
+       tools/make-engine.sh path/to/Libraries "$HOME/Library/Application Support/notproton/engine"
+
+3. Build and place the bridge between Windows games and Steam. This downloads the Wine and
+   Proton sources and Valve's Windows client files:
+
+       export PATH="/usr/local/opt/bison/bin:$PATH"
+       bridge/setup-wine-tree.sh
+       CX_ROOT="$HOME/Library/Application Support/notproton/engine" lsteamclient/build.sh --install
+       steam-shim/build.sh --install
+       bridge/fetch-valve.sh --install
+
+4. Open Steam once so that it updates itself, quit it, and run:
+
+       tools/setup-intel.sh install
+
+   This changes `/Applications/Steam.app` and signs it ad hoc. An untouched copy is kept in
+   `~/Library/Application Support/notproton/backups`.
+
+Windows games in the library then have an Install button. `tools/setup-intel.sh uninstall` puts
+Steam back and removes the engine and the bridge, and leaves games and saves alone.
+
+## When a game does not work
+
+Logs are in `~/Library/Application Support/Steam/steamapps/compatdata/<app id>`:
+`notproton-run.log` is the launch and `notproton-wine.log` is the game's own output.
+
+A game with sound and a black picture is often using Vulkan. Look for a DirectX 11 setting or
+launch option.
+
+## How it differs from upstream
+
+- `dylib/core/x64_hook.c` and `dylib/util/x64.h` are a small x86_64 hook engine and decoder, used
+  in place of Dobby. `make x64hookcheck` tests them.
+- `dylib/resolver/anchor_x64.h`, `dylib/feats/compat_x64.h` and `dylib/feats/webui_x64.h` find
+  Steam's functions and structure offsets in x86_64 code, with the signatures in
+  `signatures/macos.x86_64`.
+- `dylib/feats/compat_run_x64.sh` is the launch script, with the settings for single games and
+  for Unreal Engine.
+- `ntdll-patch` is upstream's, with a fix for builds that keep the module pointer in `ebx`.
+
+The licenses are upstream's, see `LICENSE` and `NOTICE`.

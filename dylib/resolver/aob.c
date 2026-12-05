@@ -96,8 +96,12 @@ uintptr_t np_scan_sole_match(uintptr_t base, size_t size,
     uintptr_t found = 0;
     int hits = 0;
 
-    // Step by 4 (ARM64).
-    for (size_t pos = 0; pos <= limit; pos += 4) {
+#if defined(__x86_64__)
+    const size_t step = 1;
+#else
+    const size_t step = 4;
+#endif
+    for (size_t pos = 0; pos <= limit; pos += step) {
         if (region[pos + anchor_off] != anchor) continue;
         if (!matches_at(region + pos, pat)) continue;
         if (++hits > 1) return 0;

@@ -359,6 +359,11 @@ static int find_offsets(void) {
 }
 
 void np_hooks_rumble_install(const struct mach_header_64 *mh, intptr_t slide) {
+#if defined(__x86_64__)
+    (void)mh; (void)slide;
+    NP_LOG("[rumble] not ported to Intel, nothing installed");
+    return;
+#endif
     static int done;
     if (done) return;
     done = 1;

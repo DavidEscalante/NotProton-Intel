@@ -14,6 +14,10 @@ typedef enum {
 // Register state a prehook is handed, in Dobby's layout.
 typedef struct { uint64_t _d0, sp, _d1; struct { uint64_t x[29]; } general; } np_arm64_ctx_t;
 
+// The same on Intel, from x64_hook.c. Registers are in encoding order: rax, rcx, rdx, rbx,
+// rsp, rbp, rsi, rdi, r8 to r15.
+typedef struct { uint64_t r[16]; uint64_t flags; } np_x64_ctx_t;
+
 typedef struct {
     const char      *label;
     const char      *signature;

@@ -5,13 +5,17 @@
 #include "../util/log.h"
 #include "../util/ptr.h"
 
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(__x86_64__)
 static inline int32_t sign_extend(uint32_t val, int bits) {
     if (val & (1u << (bits - 1))) val -= (1u << bits);
     return (int32_t)val;
 }
+
+#endif // !__x86_64__
 
 #define ACCESSOR_LOOKBACK 12
 
@@ -49,11 +53,11 @@ static inline int32_t sign_extend(uint32_t val, int bits) {
 
 typedef uintptr_t (*np_registry_accessor_fn)(void);
 typedef uintptr_t (*np_msg_new_fn)(void);
-typedef int (*np_notify_fn)(uintptr_t transport, const char *name, uintptr_t message);
+typedef bool (*np_notify_fn)(uintptr_t transport, const char *name, uintptr_t message);
 typedef int (*np_parse_fn)(uintptr_t message, const void *bytes, uint32_t len);
 typedef uintptr_t (*np_job_factory_fn)(uintptr_t dispatcher, uintptr_t arg);
 typedef void      (*np_send_response_fn)(uintptr_t job, uintptr_t ctx);
-typedef int       (*np_register_fn)(uintptr_t registry, void *record);
+typedef bool      (*np_register_fn)(uintptr_t registry, void *record);
 
 // Routes can share request types, so each gets its own job vtable and the job's
 // vptr says which route it belongs to.
@@ -63,6 +67,8 @@ typedef struct {
     uintptr_t           vtable[2 + VT_SLOTS];
 } np_route_t;
 
+static const struct mach_header_64 *g_mh;
+static intptr_t  g_slide;
 static uintptr_t g_registry;
 static uintptr_t g_register_fn;
 static uintptr_t g_send_response;
@@ -83,6 +89,9 @@ static uintptr_t g_clone[2 + VT_SLOTS];
 static size_t    g_clone_words;
 static uintptr_t g_route_flags;
 
+#if defined(__x86_64__)
+#include "webui_x64.h"
+#else
 static int bl_target(uint32_t insn, uintptr_t pc, uintptr_t *out) {
     if ((insn & 0xFC000000) != 0x94000000) return 0;
     int32_t imm = sign_extend(insn & 0x03FFFFFF, 26);
@@ -177,10 +186,15 @@ static uintptr_t find_parse(uintptr_t dispatch_fn) {
     return found;
 }
 
+#endif // !__x86_64__
+
 int np_webui_init(const struct mach_header_64 *mh, intptr_t slide,
                   uintptr_t register_fn, uintptr_t dispatch_fn,
                   uintptr_t send_response) {
     if (!mh || !register_fn || !dispatch_fn || !send_response) return 0;
+
+    g_mh    = mh;
+    g_slide = slide;
 
     size_t text_size = 0;
     if (np_get_section_containing(mh, slide, register_fn, &g_text_base, &text_size) != 0) {
@@ -234,6 +248,7 @@ int np_webui_parse_into(uintptr_t message, const void *bytes, uint32_t len) {
     return (((np_parse_fn)g_parse)(message, bytes, len) & 1) ? 1 : 0;
 }
 
+#if !defined(__x86_64__)
 uintptr_t np_webui_lookup_site(uintptr_t register_fn, uintptr_t dispatch_fn) {
     if (!register_fn || !dispatch_fn) return 0;
 
@@ -268,6 +283,8 @@ uintptr_t np_webui_lookup_site(uintptr_t register_fn, uintptr_t dispatch_fn) {
            (unsigned long)lookup, (unsigned long)site);
     return site;
 }
+
+#endif // !__x86_64__
 
 static const char *route_at(uintptr_t elements, int index) {
     uintptr_t slot = elements + (uintptr_t)index * ROUTE_STRIDE;
@@ -313,6 +330,7 @@ void np_webui_dump_routes(void) {
     NP_LOG("webui: %d of %d route slots named", named, bound);
 }
 
+#if !defined(__x86_64__)
 // The target of a branch, with `cond` set when the branch is conditional
 static uintptr_t branch_target(uint32_t insn, uintptr_t pc, int *cond) {
     int32_t imm;
@@ -359,6 +377,8 @@ static int fn_calls(uintptr_t fn, uintptr_t target) {
     return 0;
 }
 
+#endif // !__x86_64__
+
 static int vtable_run(uintptr_t vptr) {
     int n = 0;
     while (n < VT_SLOTS && in_text(*(const uintptr_t *)(vptr + 8 * (uintptr_t)n)))
@@ -383,6 +403,7 @@ static int handler_slot(uintptr_t vptr, int run) {
     return found;
 }
 
+#if !defined(__x86_64__)
 // The job vtable a factory installs
 static uintptr_t vtable_from_factory(uintptr_t factory, int *slot_out, int *run_out) {
     uintptr_t ctor = 0;
@@ -416,6 +437,8 @@ static uintptr_t vtable_from_factory(uintptr_t factory, int *slot_out, int *run_
            "a single base", (unsigned long)ctor);
     return 0;
 }
+
+#endif // !__x86_64__
 
 // Every route shares one job class, so one handler serves them all
 static int64_t job_handler(uintptr_t job, uintptr_t ctx) {
@@ -529,9 +552,8 @@ int np_webui_register_route(const char *name, uintptr_t request_vptr,
         response_new,
     };
 
-    int rc = ((np_register_fn)g_register_fn)(g_registry, record);
-    if (rc != 1) {
-        NP_ERR("webui: the client refused to serve %s (rc=%d)", name, rc);
+    if (!((np_register_fn)g_register_fn)(g_registry, record)) {
+        NP_ERR("webui: the client refused to serve %s", name);
         return 0;
     }
 
@@ -546,6 +568,7 @@ static uintptr_t find_literal(const char *s) {
                              s, strlen(s) + 1);
 }
 
+#if !defined(__x86_64__)
 static int notify_slot(uintptr_t vtable, uintptr_t task_name) {
     for (int slot = 0; slot < VT_SLOTS; slot++) {
         uintptr_t fn = *(const uintptr_t *)(vtable + 8 * (uintptr_t)slot);
@@ -560,6 +583,8 @@ static int notify_slot(uintptr_t vtable, uintptr_t task_name) {
     }
     return -1;
 }
+
+#endif // !__x86_64__
 
 uintptr_t np_webui_new_message(uintptr_t vptr) {
     if (!np_plausible_ptr(vptr)) return 0;
@@ -603,5 +628,5 @@ int np_webui_notify(const char *name, uintptr_t message) {
     uintptr_t send = *(const uintptr_t *)(vtable + 8 * (uintptr_t)g_notify_slot);
     if (!in_text(send)) return 0;
 
-    return ((np_notify_fn)send)(transport, name, message) == 1;
+    return ((np_notify_fn)send)(transport, name, message);
 }

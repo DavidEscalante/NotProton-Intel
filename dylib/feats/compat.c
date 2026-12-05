@@ -2,7 +2,9 @@
 #include "compat.h"
 #include "../util/log.h"
 #include "../util/file.h"
+#if !defined(__x86_64__)
 #include "../util/a64.h"
+#endif
 #include "../util/ptr.h"
 #include "../resolver/anchor.h"
 #include "../core/macho.h"
@@ -84,6 +86,9 @@ static int ensure_dir(const char *path) {
 static int32_t g_tool_shift;
 static int32_t g_head_shift;
 
+#if defined(__x86_64__)
+#include "compat_x64.h"
+#else
 // LDR Wt,[X0,#imm]. Writes the byte offset and destination register.
 static int ldr32_from_x0(uint32_t w, uint32_t *off, uint32_t *rt) {
     if ((w & 0xFFC003E0u) != 0xB9400000u) return 0;
@@ -276,10 +281,13 @@ int np_compat_probe_enabled_off(uintptr_t bis_enabled) {
     return 1;
 }
 
+#endif // !__x86_64__
+
 uint32_t np_compat_enabled_off(void) {
     return g_enabled_off;
 }
 
+#if !defined(__x86_64__)
 static uint32_t g_windows_only_off;
 
 int np_compat_probe_windows_only_off(uintptr_t get_wildcard_mapping, uintptr_t lookup) {
@@ -308,6 +316,8 @@ int np_compat_probe_windows_only_off(uintptr_t get_wildcard_mapping, uintptr_t l
     return 0;
 }
 
+#endif // !__x86_64__
+
 bool np_compat_is_windows_only_table(const void *compat_mgr, const void *map) {
     return compat_mgr && g_windows_only_off &&
            map == (const uint8_t *)compat_mgr + g_windows_only_off;
@@ -326,6 +336,7 @@ uint32_t np_compat_tool_off(uint32_t reference_off) {
     return (uint32_t)((int32_t)reference_off + g_tool_shift);
 }
 
+#if !defined(__x86_64__)
 // LDR Xt,[Xn,#imm] or LDR Xt,[Xn,#imm]!. Writes the base register and the offset.
 static int ldr64_any(uint32_t w, uint32_t *base, int32_t *off) {
     if ((w & 0xFFC00000u) == 0xF9400000u) {
@@ -381,6 +392,8 @@ int np_compat_probe_head_shift(uintptr_t yld_register_tool) {
             (unsigned long)yld_register_tool);
     return 0;
 }
+
+#endif // !__x86_64__
 
 size_t np_compat_tool_stride(void) {
     return (size_t)((int32_t)COMPAT_TOOL_STRIDE + g_tool_shift);
@@ -835,11 +848,14 @@ static uint64_t enabled_getter(void *compat_mgr) {
     return 1;
 }
 
+#if !defined(__x86_64__)
 // LDRB W0,[X0,#flag] then RET.
 static int is_enabled_getter(uintptr_t fn) {
     const uint32_t *w = (const uint32_t *)fn;
     return w[0] == (0x39400000u | (np_compat_enabled_off() << 10)) && w[1] == 0xD65F03C0u;
 }
+
+#endif // !__x86_64__
 
 static int write_slot(uintptr_t *slot, uintptr_t value) {
     vm_address_t addr = (vm_address_t)slot;

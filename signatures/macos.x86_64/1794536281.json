@@ -1,0 +1,194 @@
+{
+  "schema_version": 3,
+  "profile_version": 1,
+  "arch": "x86_64",
+  "platform": "macos",
+  "steam_build": 1794536281,
+  "steam_build_date": "",
+  "signatures": [
+    {
+      "name": "CCompatManager::Init",
+      "anchor": {
+        "kind": "string",
+        "value": "STEAM_COMPAT_TOOL_MAPPINGS"
+      }
+    },
+    {
+      "name": "CCompatManager::BIsCompatibilityToolEnabled",
+      "anchor": {
+        "kind": "string",
+        "value": "CCompatManager::BIsCompatibilityToolEnabled"
+      }
+    },
+    {
+      "name": "CCompatManager::YldRegisterTool",
+      "anchor": {
+        "kind": "string",
+        "value": "CCompatManager::YldRegisterTool"
+      }
+    },
+    {
+      "name": "CCompatManager::GetOSListOverrideForApp.oslist_gate",
+      "anchor": {
+        "kind": "insn_pair_in_fn",
+        "value": "pTool != nullptr",
+        "nth_xref": 1,
+        "pair": {
+          "first": "0x000000E8",
+          "first_mask": "0x000000FF",
+          "second": "0x00C08548",
+          "second_mask": "0x00FFFFFF",
+          "tie_mask": "0x0",
+          "land": "second"
+        }
+      }
+    },
+    {
+      "name": "CCompatManager::ResolveCompatToolForApp.local_redirect",
+      "anchor": {
+        "kind": "insn_pair_in_fn",
+        "value": "GetAppInstallDir failed for tool %u \"%s\"",
+        "pair": {
+          "first": "0x0000408B",
+          "first_mask": "0x0000C7FF",
+          "second": "0x0000C085",
+          "second_mask": "0x0000C0FF",
+          "tie_mask": "0x0",
+          "land": "first"
+        }
+      }
+    },
+    {
+      "name": "CAppManager::TerminateProcessByPid",
+      "anchor": {
+        "kind": "string",
+        "value": "terminate",
+        "indirect": true
+      }
+    },
+    {
+      "name": "CCompatManager::FindToolForTargetApp",
+      "anchor": {
+        "kind": "string",
+        "value": "FindToolForTargetApp matched with itself - ignoring: %u %s"
+      }
+    },
+    {
+      "name": "CCompatManager::GetValidPlatforms",
+      "anchor": {
+        "kind": "string",
+        "value": "AppID %u does not advertise linux as a supported platform, but a linux specific depot is present.\n"
+      }
+    },
+    {
+      "name": "CWebUIJobDispatcher::RegisterHandler",
+      "anchor": {
+        "kind": "string",
+        "value": "WebUI method '%s' has already been registered. Skipping duplicate registration"
+      }
+    },
+    {
+      "name": "CWebUITransport::DispatchJob",
+      "anchor": {
+        "kind": "string",
+        "value": "no handler for message: %s"
+      }
+    },
+    {
+      "name": "CWebUIMsgJob::SendResponse",
+      "anchor": {
+        "kind": "string",
+        "value": "CWebUIMsgJob: failed to send response for job: %s",
+        "nth_xref": 1
+      }
+    },
+    {
+      "name": "CCompatManager::SetCompatToolMapping",
+      "anchor": {
+        "kind": "string",
+        "value": "Software\\Valve\\Steam\\CompatToolMapping",
+        "nth_xref": 1,
+        "caller_hops": 1,
+        "caller_tail": true
+      }
+    },
+    {
+      "name": "CCompatManager::InternalSpecifyCompatTool",
+      "anchor": {
+        "kind": "string",
+        "value": "CCompatManager::InternalSpecifyCompatTool"
+      }
+    },
+    {
+      "name": "CCompatManager::FindMapping",
+      "anchor": {
+        "kind": "string",
+        "value": "FindMapping: Invalid unAppID == k_nAppIdAll, use GetWildcardMapping()."
+      }
+    },
+    {
+      "name": "CCompatManager::GetWildcardMapping",
+      "anchor": {
+        "kind": "string",
+        "value": "GetWildcardMapping: Invalid unAppID k_nAppIdAll"
+      }
+    },
+    {
+      "name": "CCompatManager::WindowsOnlyLookup",
+      "anchor": {
+        "kind": "call_target",
+        "value": "GetWildcardMapping: Invalid unAppID k_nAppIdAll",
+        "call_path": [
+          3
+        ]
+      }
+    },
+    {
+      "name": "CUserShortcuts::SetShortcutExe",
+      "anchor": {
+        "kind": "string",
+        "value": "shortcut not found for app id %u"
+      }
+    },
+    {
+      "name": "LaunchBuilder::SteamVRSupportCheck",
+      "anchor": {
+        "kind": "string",
+        "value": "SteamVRSupport"
+      }
+    },
+    {
+      "name": "steamui::ShortcutExtensionMatches",
+      "module": "steamui.dylib",
+      "anchor": {
+        "kind": "calls",
+        "calls": [
+          "_V_GetFileExtension",
+          "_V_strnicmp"
+        ],
+        "exact": true,
+        "no_data_refs": true
+      }
+    },
+    {
+      "name": "steamui::ShortcutIconRender",
+      "module": "steamui.dylib",
+      "anchor": {
+        "kind": "calls",
+        "calls": [
+          "@sharedWorkspace",
+          "@iconForFile:",
+          "@drawInRect:fromRect:operation:fraction:"
+        ]
+      }
+    },
+    {
+      "name": "steamui::ShortcutCreate",
+      "module": "steamui.dylib",
+      "anchor": {
+        "kind": "string",
+        "value": "#!/bin/bash\n# autogenerated file - do not edit\n\nopen steam://run/%d\n\n"
+      }
+    }
+  ]
+}

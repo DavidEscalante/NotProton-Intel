@@ -1,5 +1,5 @@
 CC       := clang
-ARCH     := arm64
+ARCH     := $(shell uname -m)
 MIN_VER  := 15.0
 GLASS_SDK := 26.0
 AVAIL    := -Werror=unguarded-availability-new
@@ -58,11 +58,19 @@ SRCS := \
 	dylib/feats/input_access.c \
 	vendor/cJSON.c
 
+# Dobby cannot move some of the Intel client's code, so x86_64 brings its own hooks.
+ifeq ($(ARCH),x86_64)
+SRCS       += dylib/core/x64_hook.c
+DOBBY_LIBS :=
+endif
+
 OUT_DIR     := out
 TEST_CC     := $(CC) -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) -std=c17 -g \
 	-Wall -Wextra -Wno-unused-parameter -Idylib
 
 GENERATED_DIR := $(OUT_DIR)/generated
+# Games run in a free Wine on Intel and in CrossOver elsewhere.
+RUN_SCRIPT    := dylib/feats/compat_run$(if $(filter x86_64,$(ARCH)),_x64).sh
 RUN_SCRIPT_H  := $(GENERATED_DIR)/compat_run.h
 CFLAGS += -I$(GENERATED_DIR)
 
@@ -70,10 +78,11 @@ ARM64_DYLIB := $(OUT_DIR)/notproton.arm64.dylib
 X86_STUB    := $(OUT_DIR)/notproton.x86_64.dylib
 TARGET      := $(OUT_DIR)/notproton.dylib
 
-OBJS := $(patsubst %.c,$(OUT_DIR)/%.o,$(SRCS))
+OBJ_DIR := $(OUT_DIR)/obj.$(ARCH)
+OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 
-.PHONY: all clean rebuild dobby deploy dylib dylib-install sigcheck fonts fonts-install app-payload app app-zip \
+.PHONY: all clean rebuild dobby x64hookcheck deploy dylib dylib-install sigcheck fonts fonts-install app-payload app app-zip \
         anchorcheck callscheck rumblecheck sigdb-fixtures webpatch-fixtures peicon-fixtures ceg-check panel-behavior app-tests \
         featcheck featstagecheck runnervariantcheck conf-fixtures confcheck \
         tests-list overlay-shim overlay-shim-install overlay-shim-tests \
@@ -248,6 +257,12 @@ shortcutcheck: $(OUT_DIR)/iconmaker
 sigcheck:
 	@if [ ! -f dylib/tests/sigcheck.py ]; then $(call SKIP,sigcheck,dylib/tests/sigcheck.py); exit 0; fi; \
 	python3 dylib/tests/sigcheck.py
+
+x64hookcheck:
+	@mkdir -p $(OUT_DIR)
+	$(CC) -arch x86_64 -mmacosx-version-min=$(MIN_VER) -std=gnu17 -O1 -Wall -Wextra -Idylib \
+	  -include sys/wait.h -o $(OUT_DIR)/x64hookcheck dylib/tests/x64hookcheck.c dylib/core/x64_hook.c
+	$(OUT_DIR)/x64hookcheck
 
 # Validates anchors against a real dlopen'd steamclient.dylib
 ANCHORCHECK := $(OUT_DIR)/anchorcheck
@@ -541,6 +556,14 @@ ntdll-resolve:
 		echo "==> ntdll-resolve: $(CX_ROOT) not present, skipped (set CX_ROOT)"; exit 0; fi; \
 	python3 ntdll-patch/resolve.py "$(CX_ROOT)"
 
+ifeq ($(ARCH),x86_64)
+# An Intel Mac never loads the arm64 half of Steam, so the dylib has no arm64 half either.
+$(TARGET): $(OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -o $@ $^ $(FRAMEWORKS)
+	codesign -fs - $@
+	@echo "==> Built: $@"
+else
 $(ARM64_DYLIB): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -o $@ $^ $(DOBBY_LIBS) $(FRAMEWORKS) -lc++
@@ -556,15 +579,17 @@ $(TARGET): $(ARM64_DYLIB) $(X86_STUB)
 	codesign -fs - $@
 	@echo "==> Built: $@"
 
-$(OUT_DIR)/%.o: %.c
+endif
+
+$(OBJ_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(RUN_SCRIPT_H): dylib/feats/compat_run.sh dylib/embed_script.py
+$(RUN_SCRIPT_H): $(RUN_SCRIPT) dylib/embed_script.py
 	@mkdir -p $(GENERATED_DIR)
 	python3 dylib/embed_script.py $< $@ RUN_SCRIPT
 
-$(OUT_DIR)/dylib/feats/compat.o: $(RUN_SCRIPT_H)
+$(OBJ_DIR)/dylib/feats/compat.o: $(RUN_SCRIPT_H)
 
 SUPPORT_DIR        := $(HOME)/Library/Application Support/notproton
 OVERLAY_SHIM_SRC   := overlay-shim/overlay_shim.m
@@ -698,9 +723,9 @@ dylib-install: $(TARGET)
 	@echo "==> Installed: $(INSTALL_DST)"
 
 sigdb-install:
-	@mkdir -p "$(SUPPORT_DIR)/signatures/macos.arm64"
-	cp -f signatures/macos.arm64/*.json "$(SUPPORT_DIR)/signatures/macos.arm64/"
-	@echo "==> Installed: $(SUPPORT_DIR)/signatures/macos.arm64"
+	@mkdir -p "$(SUPPORT_DIR)/signatures/macos.$(ARCH)"
+	cp -f signatures/macos.$(ARCH)/*.json "$(SUPPORT_DIR)/signatures/macos.$(ARCH)/"
+	@echo "==> Installed: $(SUPPORT_DIR)/signatures/macos.$(ARCH)"
 
 LAUNCHABLE_BUNDLES := $(HOME)/Desktop/NotProton.app /Applications/NotProton.app
 
@@ -750,14 +775,14 @@ fonts:
 	fonts/build.sh
 
 app-payload: $(TARGET) $(OVERLAY_SHIM) $(NPLOAD) $(ICONMAKER) $(APPINFO)
-	@mkdir -p "$(APP_PAYLOAD)/signatures/macos.arm64"
+	@mkdir -p "$(APP_PAYLOAD)/signatures/macos.$(ARCH)"
 	@mkdir -p "$(APP_PAYLOAD)/bridge"
 	cp -f $(TARGET) "$(APP_PAYLOAD)/notproton.dylib"
 	cp -f $(OVERLAY_SHIM) "$(APP_PAYLOAD)/overlay-shim.dylib"
 	cp -f $(ICONMAKER) "$(APP_PAYLOAD)/iconmaker"
 	cp -f $(APPINFO) "$(APP_PAYLOAD)/appinfo"
 	cp -f dylib/feats/compat_run.sh "$(APP_PAYLOAD)/run"
-	cp -f signatures/macos.arm64/*.json "$(APP_PAYLOAD)/signatures/macos.arm64/"
+	cp -f signatures/macos.$(ARCH)/*.json "$(APP_PAYLOAD)/signatures/macos.$(ARCH)/"
 	@set -e; for spec in $(BRIDGE_FILES); do \
 		src="$${spec%%:*}"; dst="$(APP_PAYLOAD)/bridge/$${spec##*:}"; \
 		if [ -f "$$src" ]; then cp -f "$$src" "$$dst"; \

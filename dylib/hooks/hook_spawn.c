@@ -215,6 +215,7 @@ static int np_hook_execve(const char *path, char *const argv[], char *const envp
     return rc;
 }
 
+#if !defined(__x86_64__)
 static const char *np_rosetta_runtime = "/Library/Apple/usr/libexec/oah/libRosettaRuntime";
 
 // Steam asks for x86_64 first, which fails without Rosetta
@@ -227,6 +228,11 @@ static void np_prefer_native(const posix_spawnattr_t *attr, const char *path) {
     if (posix_spawnattr_setbinpref_np((posix_spawnattr_t *)attr, 2, order, &set) != 0 || set != 2)
         NP_WARN("[spawn] '%s': cannot put arm64 first", path ? path : "?");
 }
+#else
+static void np_prefer_native(const posix_spawnattr_t *attr, const char *path) {
+    (void)attr; (void)path;
+}
+#endif
 
 static int np_spawn_filtered(fn_posix_spawn orig, const char *api,
                                    pid_t *pid, const char *path,

@@ -1,5 +1,9 @@
 # NotProton
 
+> **This is an unofficial fork for Intel Macs with AMD GPUs.** It uses a free Wine and DXMT instead of
+> CrossOver, and it is early work. See [INTEL.md](INTEL.md). Everything below is upstream's README and
+> describes the Apple Silicon version.
+
 NotProton enables the Steam Play experience from Linux Steam in the macOS Steam client.
 
 This is done by forcibly enabling the Steam Play functionality in macOS Steam (which is
