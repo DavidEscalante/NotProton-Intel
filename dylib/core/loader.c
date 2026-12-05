@@ -9,6 +9,7 @@
 #include "../feats/ceg.h"
 #include "../feats/compat.h"
 #include "../feats/input_access.h"
+#include "../feats/xbox_pads.h"
 #include "dobby.h"
 
 #include <stdio.h>
@@ -170,6 +171,7 @@ static int g_client_done;
 
 static void install_steamclient_locked(const struct mach_header_64 *mh, intptr_t slide) {
     np_input_access_check();
+    np_xbox_pads_install();
 
     uintptr_t text_base = 0;
     size_t text_size = 0;

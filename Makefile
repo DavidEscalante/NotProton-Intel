@@ -56,6 +56,7 @@ SRCS := \
 	dylib/feats/webpatch.c \
 	dylib/feats/nativeplatform.c \
 	dylib/feats/input_access.c \
+	dylib/feats/xbox_pads.c \
 	vendor/cJSON.c
 
 # Dobby cannot move some of the Intel client's code, so x86_64 brings its own hooks.

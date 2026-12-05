@@ -74,6 +74,15 @@ Privacy & Security > Accessibility. Without it games read the controller directl
 that permission to the signature, so after `tools/setup-intel.sh install` says that Steam.app has
 a new signature, remove Steam from that list and add it again.
 
+Some generic pads with an Xbox layout report themselves as a PlayStation 4 controller, so Steam
+shows the wrong buttons. To have Steam treat one as an Xbox 360 controller, put its USB id in a
+file and restart Steam:
+
+    echo 054c:09cc >> "$HOME/Library/Application Support/notproton/xbox-controllers"
+
+`hidutil list` shows the ids. A real PlayStation 4 controller with the same id is then an Xbox one
+to Steam too. Delete the file to undo it.
+
 If the Home button opens the Games folder in Launchpad instead of Big Picture, turn off "Press
 Home button to open Launchpad" in System Settings > Game Controllers.
 
