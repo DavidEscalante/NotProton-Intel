@@ -36,12 +36,14 @@ struct SteamInstallerTests {
 
         let shim = root.appending(path: "overlay-shim.dylib")
         try FileManager.default.copyItem(at: dylib, to: shim)
+        try FileManager.default.copyItem(at: dylib, to: root.appending(path: "plugin-host.dylib"))
 
         let iconmaker = root.appending(path: "iconmaker")
         try FileManager.default.copyItem(at: dylib, to: iconmaker)
 
         let appinfo = root.appending(path: "appinfo")
         try FileManager.default.copyItem(at: dylib, to: appinfo)
+        try FileManager.default.copyItem(at: dylib, to: root.appending(path: "ownlaunch"))
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: root.appending(path: "run"))
         try Data("100\n".utf8).write(to: root.appending(path: "build-time"))
 
@@ -66,8 +68,10 @@ struct SteamInstallerTests {
         var signatures: URL { support.appending(path: "signatures/macos.arm64") }
         var fonts: URL { support.appending(path: "fonts") }
         var overlayShim: URL { support.appending(path: "overlay-shim.dylib") }
+        var pluginHost: URL { support.appending(path: "plugin-host.dylib") }
         var iconmaker: URL { support.appending(path: "iconmaker") }
         var appinfo: URL { support.appending(path: "appinfo") }
+        var ownlaunch: URL { support.appending(path: "ownlaunch") }
         var deployedVersion: URL { support.appending(path: "dylib.version") }
         var backups: URL { support.appending(path: "backups") }
         var bridge: URL { support.appending(path: "bridge") }
@@ -93,8 +97,8 @@ struct SteamInstallerTests {
         func register(_ url: URL) { lock.lock(); registered.append(url); lock.unlock() }
         var registrations: [URL] { lock.lock(); defer { lock.unlock() }; return registered }
         private var resets = 0
-        func resetInputAccess() { lock.lock(); resets += 1; lock.unlock() }
-        var inputAccessResets: Int { lock.lock(); defer { lock.unlock() }; return resets }
+        func resetPermissions() -> Bool { lock.lock(); resets += 1; lock.unlock(); return true }
+        var permissionResets: Int { lock.lock(); defer { lock.unlock() }; return resets }
     }
 
     private func install(
@@ -114,8 +118,10 @@ struct SteamInstallerTests {
             signatures: fixture.signatures,
             fonts: fixture.fonts,
             overlayShim: fixture.overlayShim,
+            pluginHost: fixture.pluginHost,
             iconmaker: fixture.iconmaker,
             appinfo: fixture.appinfo,
+            ownlaunch: fixture.ownlaunch,
             deployedVersion: fixture.deployedVersion,
             backups: fixture.backups,
             compatTools: fixture.work.appending(path: "compatibilitytools.d"),
@@ -126,7 +132,7 @@ struct SteamInstallerTests {
             patchRunner: { _, _, _ in },
             stopClient: { _, onStopping in if stopped { onStopping() }; return stopped },
             register: { calls.register($0) },
-            resetInputAccess: { calls.resetInputAccess() }
+            resetPermissions: { calls.resetPermissions() }
         )
         if recordBuild {
             try SteamInstaller.finish(outcome, deployedVersion: fixture.deployedVersion, isCurrent: { _ in true })
@@ -147,13 +153,15 @@ struct SteamInstallerTests {
         #expect(outcome.signatureDatabases == 2)
         #expect(outcome.backedUpPlist)
         #expect(!outcome.stoppedClient)
-        #expect(calls.inputAccessResets == 1)
+        #expect(calls.permissionResets == 1)
 
         let files = FileManager.default
         #expect(files.fileExists(atPath: fixture.deployedDylib.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.overlayShim.path(percentEncoded: false)))
+        #expect(files.fileExists(atPath: fixture.pluginHost.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.iconmaker.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.appinfo.path(percentEncoded: false)))
+        #expect(files.fileExists(atPath: fixture.ownlaunch.path(percentEncoded: false)))
         #expect(
             try String(contentsOf: fixture.deployedVersion, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines) == "9.9.9-test"
@@ -441,7 +449,7 @@ struct SteamInstallerTests {
         let outcome = try install(fixture, calls: calls, stopped: true)
 
         #expect(!outcome.stoppedClient, "Steam was stopped for an install that changed nothing")
-        #expect(calls.inputAccessResets == 0)
+        #expect(calls.permissionResets == 0)
         #expect(!outcome.backedUpPlist)
         #expect(outcome.signatureDatabases == 2)
 
@@ -453,6 +461,7 @@ struct SteamInstallerTests {
         #expect(files.fileExists(atPath: fixture.overlayShim.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.iconmaker.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.appinfo.path(percentEncoded: false)))
+        #expect(files.fileExists(atPath: fixture.ownlaunch.path(percentEncoded: false)))
         #expect(
             try files.contentsOfDirectory(atPath: fixture.signatures.path(percentEncoded: false))
                 .sorted() == ["1788400362.json", "1788652215.json"]
@@ -642,8 +651,9 @@ struct SteamInstallerTests {
         let bridge = try BridgePayload.locate()
         let files = DeploymentContent.files(payload: fixture.payload, bridgePayload: bridge, app: fixture.app,
                                             bridge: fixture.bridge, signatures: fixture.signatures,
-                                            fonts: fixture.fonts, overlayShim: fixture.overlayShim, iconmaker: fixture.iconmaker,
-                                            appinfo: fixture.appinfo, compatTools: work.appending(path: "compatibilitytools.d"),
+                                            fonts: fixture.fonts, overlayShim: fixture.overlayShim, pluginHost: fixture.pluginHost,
+                                            iconmaker: fixture.iconmaker,
+                                            appinfo: fixture.appinfo, ownlaunch: fixture.ownlaunch, compatTools: work.appending(path: "compatibilitytools.d"),
                                             tools: tools, runners: runners)
         #expect(try files.allSatisfy { try $0.matches() })
     }

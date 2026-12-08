@@ -39,6 +39,7 @@ struct InstallOutcome: Sendable {
     let signatureDatabases: Int
     let backedUpPlist: Bool
     let bridgeStaged: Int
+    var permissionsResetFailed = false
 }
 
 enum SteamInstaller {
@@ -60,8 +61,10 @@ enum SteamInstaller {
         signatures: URL = SupportPaths.signatures,
         fonts: URL = SupportPaths.fonts,
         overlayShim: URL = SupportPaths.overlayShim,
+        pluginHost: URL = SupportPaths.pluginHost,
         iconmaker: URL = SupportPaths.iconmaker,
         appinfo: URL = SupportPaths.appinfo,
+        ownlaunch: URL = SupportPaths.ownlaunch,
         deployedVersion: URL = SupportPaths.deployedVersion,
         backups: URL = SupportPaths.backups,
         compatTools: URL = SupportPaths.Steam.compatTools,
@@ -76,7 +79,7 @@ enum SteamInstaller {
         },
         stopClient: ClientStopper = stopTheClient,
         register: BundleRegistrar = { SteamBundle.register($0) },
-        resetInputAccess: () -> Void = resetInputAccess,
+        resetPermissions: () -> Bool = { SteamBundle.resetPermissions() },
         report: @escaping @Sendable (InstallPhase) -> Void = { _ in }
     ) throws -> InstallOutcome {
         report(.checkingPayload)
@@ -103,7 +106,8 @@ enum SteamInstaller {
         let tools = CompatToolList.installed(runners: runners, file: support.appending(path: "tools"))
         let files = DeploymentContent.files(
             payload: payload, bridgePayload: bridgeLocated, app: app, bridge: bridge,
-            signatures: signatures, fonts: fonts, overlayShim: overlayShim, iconmaker: iconmaker, appinfo: appinfo,
+            signatures: signatures, fonts: fonts, overlayShim: overlayShim, pluginHost: pluginHost, iconmaker: iconmaker,
+            appinfo: appinfo, ownlaunch: ownlaunch,
             compatTools: compatTools, tools: tools, runners: runners)
         let content = try DeploymentContent.inspect(files: files, bundled: build, installed: previousBuild,
                                                    legacyVersion: SteamBundle.deployedVersion(at: deployedVersion))
@@ -157,26 +161,24 @@ enum SteamInstaller {
         try removeStaleFonts(in: fonts, keeping: payload.fonts)
 
         var backedUp = false
+        var resetFailed = false
         if patching {
             report(.settingInsert)
             backedUp = try backUpPlist(plist, into: backups)
 
             let priorPlist = try? Data(contentsOf: plist)
-            let priorHash = cdhash(of: app)
-            do {
-                try setInsert(at: plist, to: dylib)
+            try SteamBundle.resettingPermissions(of: app, reset: resetPermissions, failed: &resetFailed) {
+                do {
+                    try setInsert(at: plist, to: dylib)
 
-                report(.signing)
-                try adHocSign(dylib)
-                try adHocSign(app.appending(path: "Contents/MacOS/steam_osx"))
-                try adHocSign(app)
-            } catch {
-                revertPlist(priorPlist, at: plist, app: app)
-                if cdhash(of: app) != priorHash { resetInputAccess() }
-                throw error
-            }
-            if cdhash(of: app) != priorHash {
-                resetInputAccess()
+                    report(.signing)
+                    try adHocSign(dylib)
+                    try adHocSign(app.appending(path: "Contents/MacOS/steam_osx"))
+                    try adHocSign(app)
+                } catch {
+                    revertPlist(priorPlist, at: plist, app: app)
+                    throw error
+                }
             }
         }
 
@@ -213,7 +215,8 @@ enum SteamInstaller {
             build: build,
             signatureDatabases: payload.signatures.count,
             backedUpPlist: backedUp,
-            bridgeStaged: bridgeResult.staged.count
+            bridgeStaged: bridgeResult.staged.count,
+            permissionsResetFailed: resetFailed
         )
     }
 
@@ -406,28 +409,5 @@ enum SteamInstaller {
         }
     }
 
-    static func cdhash(of app: URL) -> String? {
-        guard let result = try? Shell.run("/usr/bin/codesign", ["-dvvv", app.path(percentEncoded: false)]) else { return nil }
-        return (result.stdout + result.stderr).split(separator: "\n")
-            .first { $0.hasPrefix("CDHash=") }
-            .map { String($0.dropFirst("CDHash=".count)) }
-    }
-
-    // macOS does not automatically clear a pre-existing input access approval, so it needs to be cleared
-    // or Steam Input will silently not work.
-    static let inputAccessServices = ["Accessibility", "PostEvent", "ListenEvent"]
-
-    static func resetInputAccess() {
-        for service in failedInputAccessResets() {
-            AppLog.note("install: could not reset \(service) for Steam")
-        }
-    }
-
-    static func failedInputAccessResets() -> [String] {
-        inputAccessServices.filter { service in
-            let result = try? Shell.run("/usr/bin/tccutil", ["reset", service, "com.valvesoftware.steam"])
-            return result?.succeeded != true
-        }
-    }
 
 }

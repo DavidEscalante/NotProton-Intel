@@ -25,6 +25,7 @@ struct UninstallOutcome: Sendable {
     let restoredValveSignature: Bool
     let removed: [String]
     var unreachableSteam: [URL] = []
+    var permissionsResetFailed = false
 
     var steamNeedsRedownload: Bool { steamInstalled && !restoredValveSignature }
 
@@ -41,12 +42,13 @@ enum Uninstall {
 
     static func confirmation(modifications: SteamModifications = .shared) -> String {
         let missing = ((try? modifications.paths()) ?? []).filter { SupportPaths.Steam.isUnreachable($0) }
+        let plugins = String(localized: "Plugins are not removed, you can remove those under the Plugins tab.")
         guard !missing.isEmpty else {
-            return String(localized: "Steam is restored to its unmodified state and NotProton is removed, including the compatibility tool that lives inside the Steam folder. Windows games and Steam Play prefixes are not removed.")
+            return String(localized: "Steam is restored to its unmodified state and NotProton is removed, including the compatibility tool that lives inside the Steam folder. Windows games and Steam Play prefixes are not removed.") + " " + plugins
         }
-        return missing.map {
+        return (missing.map {
             String(localized: "Steam at \($0.path(percentEncoded: false)) isn't connected, so NotProton can't be removed from it. All other NotProton data is removed, except for Windows Games and prefixes.")
-        }.joined(separator: "\n\n")
+        } + [plugins]).joined(separator: "\n\n")
     }
 
     typealias Repair = @Sendable (URL, @escaping @Sendable (RepairPhase) -> Void) async throws -> Void
@@ -63,11 +65,13 @@ enum Uninstall {
             SupportPaths.support,
             SupportPaths.packageDownloads.deletingLastPathComponent(),
         ],
+        sparing: [URL] = [SupportPaths.plugins, SupportPaths.variants] + ["show-all-plugins", "dismissed-fixes", "dismissed-marks"].map { SupportPaths.support.appending(path: $0) },
         libraries: [SteamLibrary] = PrefixStore.libraries(),
         modifications: SteamModifications = .shared,
         lockFolder: URL = SupportPaths.applicationSupport,
         report: @escaping @Sendable (UninstallPhase) -> Void = { _ in },
         repair: Repair? = nil,
+        resetPermissions: @escaping @Sendable () -> Bool = { SteamBundle.resetPermissions() },
         stop: Stop = { app, onStopping in try SteamBundle.stopClient(app: app, step: step, onStopping: onStopping) },
         runners: URL = SupportPaths.runners,
         runnerIsRunning: @Sendable (URL) -> Bool = { RunnerInstaller.isRunning(from: $0) }
@@ -86,6 +90,7 @@ enum Uninstall {
         var detached = false
         var steamInstalled = false
         var restored = true
+        var resetFailed = false
         var missing: [URL] = []
         var failures: [any Error] = []
 
@@ -108,7 +113,9 @@ enum Uninstall {
                 stopped = try stop(target) { report(.stoppingClient) } || stopped
                 checkedClient = true
                 report(.detaching)
-                detached = try detach(from: target, innerPlist: innerPlist, updateBlocks: updateBlocks) || detached
+                detached = try SteamBundle.resettingPermissions(of: target, reset: resetPermissions, failed: &resetFailed) {
+                    try detach(from: target, innerPlist: innerPlist, updateBlocks: updateBlocks)
+                } || detached
                 steamInstalled = true
                 do {
                     if let repair {
@@ -116,6 +123,7 @@ enum Uninstall {
                     } else {
                         _ = try await SteamRepair.run(app: target, innerPlist: innerPlist,
                                                      updateBlocks: updateBlocks, modifications: modifications,
+                                                     resetPermissions: resetPermissions,
                                                      report: { report(.restoring($0)) })
                     }
                 } catch { restored = false }
@@ -145,7 +153,7 @@ enum Uninstall {
         _ = try UpdateBlock.remove(from: updateBlocks)
         report(.removing)
         var removed = try remove(
-            legacyCompat: legacyCompat, compatTools: compatTools, directories: directories
+            legacyCompat: legacyCompat, compatTools: compatTools, directories: directories, sparing: sparing
         )
         removed += try removeSteamDLLLinks(to: legacyCompat, in: libraries)
         let templateFailures = RunnerInstaller.removePrefixTemplates(
@@ -160,7 +168,8 @@ enum Uninstall {
             steamInstalled: steamInstalled,
             restoredValveSignature: restored,
             removed: removed,
-            unreachableSteam: missing
+            unreachableSteam: missing,
+            permissionsResetFailed: resetFailed
         )
     }
 
@@ -195,14 +204,26 @@ enum Uninstall {
         return true
     }
 
-    static func remove(legacyCompat: URL, compatTools: [URL], directories: [URL]) throws -> [String] {
+    static func remove(legacyCompat: URL, compatTools: [URL], directories: [URL], sparing: [URL] = []) throws -> [String] {
         let files = FileManager.default
         var removed: [String] = []
 
         for target in [legacyCompat] + compatTools + directories {
             let path = target.path(percentEncoded: false)
             guard files.fileExists(atPath: path) else { continue }
-            try WriteRefused.catching(path) { try files.removeItem(at: target) }
+            let linked = (try? files.destinationOfSymbolicLink(atPath: path)) != nil
+            let spared = linked ? [] : Set(sparing.filter {
+                $0.deletingLastPathComponent().standardizedFileURL == target.standardizedFileURL
+                    && files.fileExists(atPath: $0.path(percentEncoded: false))
+            }.map(\.lastPathComponent))
+            if spared.isEmpty {
+                try WriteRefused.catching(path) { try files.removeItem(at: target) }
+            } else {
+                for name in try files.contentsOfDirectory(atPath: path) where !spared.contains(name) {
+                    let child = target.appending(path: name)
+                    try WriteRefused.catching(child.path(percentEncoded: false)) { try files.removeItem(at: child) }
+                }
+            }
             removed.append(target.lastPathComponent)
         }
         return removed
