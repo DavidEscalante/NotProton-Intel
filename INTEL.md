@@ -16,6 +16,7 @@ Early, and tested on one computer only: an Intel Core i9-10900KF with a Radeon R
 | Quake (2021) | plays, in DirectX 11 mode |
 | Dumpster Gang (Unreal Engine) | plays, without volumetric fog |
 | Battlezone: Combat Commander | plays, only a short session so far |
+| Alice: Madness Returns (DirectX 9, 32-bit) | plays, through DXVK; slows down with PhysX on, as on Windows |
 
 What does not work:
 
@@ -53,7 +54,13 @@ There is no installer, so it has to be built. You need Xcode's command line tool
        steam-shim/build.sh --install
        bridge/fetch-valve.sh --install
 
-4. Open Steam once so that it updates itself, quit it, and run:
+4. Optional, for DirectX 9 games: build DXVK. Without it they use Wine's own DirectX 9, which
+   draws with OpenGL and is slow. This needs `brew install meson ninja glslang zstd` and
+   downloads DXVK-macOS, llvm-mingw (for 32-bit games) and a newer MoltenVK:
+
+       tools/build-dxvk.sh
+
+5. Open Steam once so that it updates itself, quit it, and run:
 
        tools/setup-intel.sh install
 
@@ -93,6 +100,12 @@ Logs are in `~/Library/Application Support/Steam/steamapps/compatdata/<app id>`:
 
 A game with sound and a black picture is often using Vulkan. Look for a DirectX 11 setting or
 launch option.
+
+Launch options that change how a game draws, put before `%command%`:
+
+- `NOTPROTON_D3D11=dxvk` sends DirectX 10 and 11 through DXVK instead of DXMT.
+- `NOTPROTON_D3D9=wined3d` sends DirectX 9 back to Wine's own, when DXVK draws a game wrong.
+- `MTL_HUD_ENABLED=1` shows Apple's frame rate overlay.
 
 ## How it differs from upstream
 

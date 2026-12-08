@@ -197,6 +197,41 @@ for f in "$bridge/legacycompat"/*; do
   [ ! -f "$f" ] || place "$f" "$legacy/${f##*/}"
 done
 mkdir -p "$WINEPREFIX/drive_c/windows/system32/config"
+
+# DirectX 9 goes through DXVK (Vulkan, then Metal) when tools/build-dxvk.sh has put it in the
+# engine: Wine's own d3d9 draws with OpenGL, which is slow on macOS. NOTPROTON_D3D9=wined3d
+# in a game's launch options goes back to Wine's.
+# DirectX 10/11 stay on DXMT (straight to Metal); NOTPROTON_D3D11=dxvk in a game's launch
+# options sends them through DXVK instead, for games DXMT draws badly or slowly.
+dxvk="$engine/lib/dxvk"
+dxvk_dlls=""
+[ "${NOTPROTON_D3D9:-dxvk}" = wined3d ] || [ ! -f "$dxvk/x86_64-windows/d3d9.dll" ] \
+  || dxvk_dlls="d3d9"
+[ "${NOTPROTON_D3D11:-dxmt}" != dxvk ] || [ ! -f "$dxvk/x86_64-windows/d3d11.dll" ] \
+  || dxvk_dlls="$dxvk_dlls d3d11 dxgi d3d10core"
+for dll in $dxvk_dlls; do
+  place "$dxvk/x86_64-windows/$dll.dll" "$WINEPREFIX/drive_c/windows/system32/$dll.dll"
+  [ ! -d "$WINEPREFIX/drive_c/windows/syswow64" ] \
+    || place "$dxvk/i386-windows/$dll.dll" "$WINEPREFIX/drive_c/windows/syswow64/$dll.dll"
+  export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;$dll=n"
+done
+case " $dxvk_dlls " in *" d3d9 "*) ;; *) export WINEDLLOVERRIDES="$WINEDLLOVERRIDES;d3d9=b" ;; esac
+if [ -n "$dxvk_dlls" ]; then
+  export DXVK_LOG_PATH="${DXVK_LOG_PATH:-$STEAM_COMPAT_DATA_PATH}"
+  export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-$STEAM_COMPAT_DATA_PATH}"
+  # A shader DXVK has not seen yet is compiled in the background and its objects skipped
+  # for those frames, instead of the game stopping until it is ready (DXVK_ASYNC=0 to stop).
+  export DXVK_ASYNC="${DXVK_ASYNC:-1}"
+  export MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION="${MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION:-1}"
+  # Wine opens libMoltenVK.dylib by name, so a folder in DYLD_LIBRARY_PATH picks which one.
+  # DirectX 9 needs the newer one (the engine's draws its shadow lookups black). DirectX 11
+  # keeps the engine's: with the newer one it ran at half speed and crashed in 2 of 4 runs.
+  case " $dxvk_dlls " in *" d3d11 "*) ;; *)
+    [ ! -f "$dxvk/moltenvk/libMoltenVK.dylib" ] \
+      || export DYLD_LIBRARY_PATH="$dxvk/moltenvk${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" ;;
+  esac
+  say "DXVK $(cut -c1-7 "$dxvk/version" 2>/dev/null) for:$(echo " $dxvk_dlls" | sed 's/ dxgi d3d10core//')"
+fi
 exec 8>&-
 
 game_log="$STEAM_COMPAT_DATA_PATH/notproton-wine.log"

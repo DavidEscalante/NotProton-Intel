@@ -1,0 +1,18 @@
+# 32-bit DXVK with llvm-mingw, whose i686 C++ exceptions are DWARF tables. Homebrew's
+# i686 MinGW uses SJLJ, which registers a handler on entry to almost every function and
+# made Alice: Madness Returns spend much of its frame time in that bookkeeping.
+[binaries]
+c = 'i686-w64-mingw32-clang'
+cpp = 'i686-w64-mingw32-clang++'
+ar = 'i686-w64-mingw32-ar'
+strip = 'i686-w64-mingw32-strip'
+windres = 'i686-w64-mingw32-windres'
+
+[properties]
+needs_exe_wrapper = true
+
+[host_machine]
+system = 'windows'
+cpu_family = 'x86'
+cpu = 'x86'
+endian = 'little'
