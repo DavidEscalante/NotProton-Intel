@@ -1,3 +1,25 @@
+diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
+index 08b6351..9655461 100644
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -135,9 +135,16 @@ namespace dxvk {
+     if (m_desc.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE)
+       imageInfo.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+     
++    // MoltenVK only makes 2D views of 3D images where Metal has placement heaps (Apple
++    // GPUs), so on AMD and Intel the flag is dropped. Render target views of the volume
++    // then draw into its depth planes directly (see DxvkImageView::createView).
+     if (Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE3D &&
+-        (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET))
++        (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET)) {
+       imageInfo.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
++
++      if (!CheckImageSupport(&imageInfo, VK_IMAGE_TILING_OPTIMAL))
++        imageInfo.flags &= ~VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
++    }
+     
+     // Swap chain back buffers need to be shader readable
+     if (DxgiUsage & DXGI_USAGE_BACK_BUFFER) {
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
 index 23b0a6f..d4c8809 100644
 --- a/src/d3d9/d3d9_device.cpp
@@ -36,6 +58,39 @@ index 8762265..72e6678 100644
  
  #ifndef __WINE__
  extern "C" WINUSERAPI WINBOOL WINAPI SetProcessDPIAware(VOID);
+diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
+index 2e4a5f4..f3fb1cf 100644
+--- a/src/dxvk/dxvk_image.cpp
++++ b/src/dxvk/dxvk_image.cpp
+@@ -336,6 +336,28 @@ namespace dxvk {
+     viewInfo.components       = m_info.swizzle;
+     viewInfo.subresourceRange = subresourceRange;
+ 
++    // A 2D view of a 3D image that lacks 2D_ARRAY_COMPATIBLE (MoltenVK on AMD and Intel)
++    // is made as a 3D view instead: MoltenVK draws into the depth plane given by
++    // baseArrayLayer when a 3D texture is a render target.
++    // A view that changes format or mip range becomes a Metal texture view, whose slice
++    // range must be 0 for a 3D texture, so such a view can only draw into plane 0.
++    if (m_image->info().type == VK_IMAGE_TYPE_3D
++     && (type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
++     && !(m_image->info().flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT)) {
++      viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
++
++      if (m_info.format != m_image->info().format
++       || m_info.numLevels != m_image->info().mipLevels) {
++        if (m_info.minLayer != 0 || numLayers != m_image->mipLevelExtent(m_info.minLevel).depth) {
++          static bool s_warned = false;
++          if (!std::exchange(s_warned, true))
++            Logger::warn("DxvkImageView: Cannot render to one slice of a 3D image with a different format or mip range here, using slice 0");
++        }
++        viewInfo.subresourceRange.baseArrayLayer = 0;
++        viewInfo.subresourceRange.layerCount     = 1;
++      }
++    }
++
+     if (m_info.usage == VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
+       viewInfo.components = {
+         VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
 diff --git a/src/util/config/config.cpp b/src/util/config/config.cpp
 index 8ae703a..704834d 100644
 --- a/src/util/config/config.cpp
