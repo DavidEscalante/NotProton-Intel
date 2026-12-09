@@ -8,7 +8,10 @@ CrossOver. Please do not report problems with it to the NotProton, DXMT or Whisk
 ## Status
 
 Early, and tested on one computer only: an Intel Core i9-10900KF with a Radeon RX 6950 XT
-(a Hackintosh), macOS 15.7.5, Steam client build 1794536281.
+(a Hackintosh), macOS 15.7.5, Steam client build 1794536281. An AMD Ryzen 5 5500 Hackintosh
+with a Radeon RX 6600 also runs 32-bit programs, after a fix to Wine's `wow64cpu.dll` that
+`tools/make-engine.sh` applies (`tools/patch-wow64cpu.py`); without it they crash on AMD
+processors.
 
 | Game | Result |
 | --- | --- |

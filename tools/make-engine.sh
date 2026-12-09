@@ -47,6 +47,9 @@ for spec in build.sh:detour2-intel.bin:x86_64-windows build32.sh:detour32-intel.
   python3 "$patch/apply.py" "$dll" "$dll.patched" "$patch/${rest%%:*}"
   mv "$dll.patched" "$dll"
 done
+# 32-bit programs crash on AMD Ryzen Hackintoshes without this; no change on Intel.
+/usr/bin/python3 -I "$(dirname "$patch")/tools/patch-wow64cpu.py" \
+  "$part/lib/wine/x86_64-windows/wow64cpu.dll"
 
 key() { /usr/libexec/PlistBuddy -c "Print :$1" "$src/WhiskyWineVersion.plist"; }
 echo "$(key version:major).$(key version:minor).$(key version:patch)-dxmt$(key dxmtVersion)" > "$part/version"
