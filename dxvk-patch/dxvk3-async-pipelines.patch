@@ -1,0 +1,101 @@
+diff --git a/dxvk/src/dxvk/dxvk_graphics.cpp b/dxvk/src/dxvk/dxvk_graphics.cpp
+index bf639f1..a68b896 100644
+--- a/dxvk/src/dxvk/dxvk_graphics.cpp
++++ b/dxvk/src/dxvk/dxvk_graphics.cpp
+@@ -1,5 +1,6 @@
+ #include <iomanip>
+ 
++#include "../util/util_env.h"
+ #include "../util/util_time.h"
+ 
+ #include "dxvk_device.h"
+@@ -8,6 +9,23 @@
+ 
+ namespace dxvk {
+ 
++  /**
++   * \brief Whether draws compile missing pipelines in the background
++   *
++   * NotProton: without graphics pipeline libraries (MoltenVK has none), a draw whose
++   * pipeline wasn't built yet compiled it on the spot, and on an Intel Mac each new
++   * shader took about 0.2 s to compile, so new areas froze for up to seconds (Alice:
++   * Madness Returns). Such draws now hand the pipeline to the pipeline workers and are
++   * skipped until it is ready; the replay builds it ahead on later launches. Pipelines
++   * with transform feedback or storage writes, whose results later work may read, still
++   * compile at their draw. DXVK_ASYNC=0 compiles them all at their draw again.
++   */
++  static bool compilesInBackground() {
++    static const bool enabled = env::getEnvVar("DXVK_ASYNC") != "0";
++    return enabled;
++  }
++
++
+   VkPrimitiveTopology determineGsInputTopology(
+           VkPrimitiveTopology            shader,
+           VkPrimitiveTopology            state) {
+@@ -1128,6 +1146,20 @@ namespace dxvk {
+         // Keep pipeline object locked, at worst we're going to stall
+         // a state cache worker and the current thread needs priority.
+         bool canCreateBasePipeline = this->canCreateBasePipeline(state);
++
++        if (!canCreateBasePipeline && compilesInBackground()
++         && !m_flags.any(DxvkGraphicsPipelineFlag::HasTransformFeedback,
++                         DxvkGraphicsPipelineFlag::HasStorageDescriptors)) {
++          // An instance without a pipeline yet: its draws are skipped until a worker
++          // has compiled it (compilePipeline()), and draw with it from then on.
++          m_pipelines.add(state, VK_NULL_HANDLE, VK_NULL_HANDLE, computeAttachmentMask(state));
++          m_stats->numGraphicsPipelines += 1;
++          lock.unlock();
++
++          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::High);
++          return DxvkGraphicsPipelineHandle();
++        }
++
+         instance = this->createInstance(state, canCreateBasePipeline);
+ 
+         // Unlock here since we may dispatch the pipeline to a worker,
+@@ -1166,17 +1198,23 @@ namespace dxvk {
+       if (this->canCreateBasePipeline(state))
+         return;
+ 
+-      // Prevent other threads from adding new instances and check again
++      // Prevent other threads from adding new instances and check again.
++      // NotProton: the instance is added without its pipeline and compiled
++      // below, unlocked: a draw looking up any other state of this pipeline
++      // waited on the lock for the whole compile.
+       std::unique_lock<dxvk::mutex> lock(m_mutex);
+       instance = this->findInstance(state);
+ 
+-      if (!instance)
+-        instance = this->createInstance(state, false);
++      if (!instance) {
++        instance = m_pipelines.add(state, VK_NULL_HANDLE, VK_NULL_HANDLE, computeAttachmentMask(state));
++        m_stats->numGraphicsPipelines += 1;
++      }
+     }
+ 
+-    // Exit if another thread is already compiling
+-    // an optimized version of this pipeline
+-    if (instance->isCompiling.load()
++    // Exit if the pipeline is there, or another thread is
++    // already compiling an optimized version of it
++    if (instance->fastHandle.load()
++     || instance->isCompiling.load()
+      || instance->isCompiling.exchange(VK_TRUE))
+       return;
+ 
+@@ -1186,6 +1224,8 @@ namespace dxvk {
+     // Log pipeline state on error
+     if (!pipeline)
+       this->logPipelineState(LogLevel::Error, state);
++    else if (compilesInBackground())
++      m_manager->replay().recordGraphics(m_shaders, state);
+   }
+ 
+ 
+diff --git a/dxvk/subprojects/dxbc-spirv b/dxvk/subprojects/dxbc-spirv
+--- a/dxvk/subprojects/dxbc-spirv
++++ b/dxvk/subprojects/dxbc-spirv
+@@ -1 +1 @@
+-Subproject commit 2ecf5bc90a18faf8ed54d2e54f5bb973fdfc445f
++Subproject commit 2ecf5bc90a18faf8ed54d2e54f5bb973fdfc445f-dirty

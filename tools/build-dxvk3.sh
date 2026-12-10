@@ -12,6 +12,9 @@
 #     and MoltenVK reported only on Apple GPUs;
 #   - dxvk-patch/dxvk3-macos.patch draws render targets of 3D textures into their depth
 #     planes, since MoltenVK makes 2D views of 3D images only on Apple GPUs.
+#   - dxvk-patch/dxvk3-async-pipelines.patch compiles a pipeline a draw needs in the
+#     background and skips its draws until it is ready (DXVK_ASYNC=0 turns it off),
+#     since MoltenVK has no graphics pipeline libraries and new shaders froze the game.
 # Needs git, meson, ninja and zstd; llvm-mingw comes from tools/build-dxvk.sh.
 set -eu
 engine=${1:-"$HOME/Library/Application Support/notproton/engine"}
@@ -45,7 +48,7 @@ git -C "$src/dxvk/subprojects/dxbc-spirv" submodule update -q --init --depth 1
 dxbc="$src/dxvk/subprojects/dxbc-spirv"
 git -C "$dxbc" apply -R --check "$src/dxvk/patches/dxbc-spirv-moltenvk.patch" 2>/dev/null \
   || git -C "$dxbc" apply "$src/dxvk/patches/dxbc-spirv-moltenvk.patch"
-git -C "$src" apply "$repo/dxvk-patch/dxvk3-macos.patch"
+for p in "$repo"/dxvk-patch/dxvk3-*.patch; do git -C "$src" apply "$p"; done
 
 for lane in x86_64:x86_64-w64-mingw32:x86_64-windows:x86_64 i386:i686-w64-mingw32:i386-windows:x86; do
   name=${lane%%:*}; rest=${lane#*:}; triple=${rest%%:*}; rest=${rest#*:}
@@ -86,8 +89,17 @@ fetch "https://github.com/metalsharp/MetalVulkan/releases/download/$release/molt
 rm -rf "$work/moltenvk" && mkdir -p "$work/moltenvk"
 zstd -dc "$work/moltenvk.tar.zst" | tar x -C "$work/moltenvk"
 mkdir -p "$engine/lib/dxvk3/moltenvk"
+# New files, not ones written over: macOS keeps a loaded path's old code signature and refuses it.
+for f in "$work"/moltenvk/*/*.dylib; do rm -f "$engine/lib/dxvk3/moltenvk/${f##*/}"; done
 cp "$work"/moltenvk/*/*.dylib "$work"/moltenvk/*/LICENSE* "$work"/moltenvk/*/ACKNOWLEDGEMENTS* \
   "$engine/lib/dxvk3/moltenvk/"
+# MoltenVK built from source with the AMD fixes (tools/build-moltenvk-mv.sh) replaces the release's.
+own="$repo/build/moltenvk-mv/out/libMoltenVK.dylib"
+if [ -f "$own" ]; then
+  cp "$engine/lib/dxvk3/moltenvk/libMoltenVK.dylib" "$engine/lib/dxvk3/moltenvk/libMoltenVK.dylib.metalvulkan-prebuilt"
+  rm -f "$engine/lib/dxvk3/moltenvk/libMoltenVK.dylib"
+  cp "$own" "$engine/lib/dxvk3/moltenvk/libMoltenVK.dylib"
+fi
 /usr/bin/python3 -I "$repo/tools/patch-moltenvk-robustness2.py" "$engine/lib/dxvk3/moltenvk/libMoltenVK.dylib"
 cp "$src/dxvk/LICENSE" "$engine/lib/dxvk3/LICENSE.dxvk"
 echo "$commit" > "$engine/lib/dxvk3/version"
