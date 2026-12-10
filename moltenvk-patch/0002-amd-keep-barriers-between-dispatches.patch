@@ -1,0 +1,72 @@
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -915,6 +915,7 @@
+ 	bool _wantsSerialDispatch = false;				// The next dispatches go into a serial encoder: barriers follow most of them
+ 	uint32_t _dispatchesSinceBarrier = 0;			// Dispatches since the last barrier between dispatches
+ 	uint32_t _denseDispatchBarriers = 0;			// Barriers in a row that followed one or two dispatches
++	uint32_t _barriersInComputeEncoder = 0;		// NotProton: memory barriers encoded in the open compute encoder
+ 	uint64_t _pendingBarrierSrcStages = 0;	// Barriers kept inside the open compute encoder, applied when it ends
+ 	uint64_t _pendingBarrierDstStages = 0;
+ 	uint32_t _mtlComputeEncoderStages;
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -28,6 +28,7 @@
+ #include "MVKCmdRendering.h"
+ #include <sys/mman.h>
+ 
++
+ using namespace std;
+ 
+ struct MVKAccelerationStructureCommandEncodingState {
+@@ -1916,6 +1917,17 @@
+ 				return false;
+ 			}
+ 		}
++	}
++
++	// NotProton: on AMD GPUs a compute encoder holding many dispatches and barriers hung the GPU, or grew until
++	// AMDRadeonX6000MTLDriver recursed without end splitting it (amdMtl_GFX10_ComputeCmdSplitSegmentCallback).
++	// There, after MVK_CONFIG_DISPATCH_BARRIERS_PER_ENCODER barriers (default 16; 0 for no limit, the default on
++	// Apple GPUs) the next barrier ends the encoder instead (MVKCmdPipelineBarrier::encode()).
++	static const uint32_t maxEncoderBarriers = (uint32_t)mvkGetEnvVarNumber("MVK_CONFIG_DISPATCH_BARRIERS_PER_ENCODER",
++																			isAppleGPU() ? 0 : 16);
++	if (maxEncoderBarriers && _barriersInComputeEncoder >= maxEncoderBarriers) {
++		_dispatchesSinceBarrier = 0;
++		return false;
+ 	}
+ 
+ 	// Barriers after every dispatch or two: the encoder ends here, as for a barrier that can't stay in it, and
+@@ -1939,6 +1951,7 @@
+ 	if ( !_mtlComputeEncoderSerial ) {
+ 		[_mtlComputeEncoder memoryBarrierWithScope: MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+ 	}
++	_barriersInComputeEncoder++;
+ 	return true;
+ }
+ 
+@@ -1954,6 +1967,7 @@
+ 		endCurrentMetalEncoding();
+ 		_mtlComputeEncoderSerial = (dispatchType == MTLDispatchTypeSerial);
+ 		_denseDispatchBarriers = 0;
++		_barriersInComputeEncoder = 0;
+ 		// A timestamp written before this encoder is sampled as it starts (the others in BLIT encoders).
+ 		id<MTLCounterSampleBuffer> tsBuffer = nil;
+ 		NSUInteger tsIndex = 0;
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -165,6 +165,15 @@
+ 		}
+ 	}
+ 
++	// NotProton: without a residency set (non-Apple GPUs) no fences order Metal encoders: their resources are tracked,
++	// so Metal orders work in separate encoders by itself, but not dispatches within one compute encoder. A barrier
++	// that wasn't encoded in an open compute encoder above (encodeDispatchMemoryBarrier() declined it) ends it (and a blit one),
++	// or the dispatches after it would race the ones before.
++	if ( !cmdEncoder->_mtlRenderEncoder && !_barriers.empty() &&
++		!(cmdEncoder->isUsingMetalArgumentBuffers() && cmdEncoder->getDevice()->hasResidencySet()) ) {
++		cmdEncoder->endCurrentMetalEncoding();
++	}
++
+ #if MVK_MACOS
+ 	// Calls below invoke MTLBlitCommandEncoder so must apply this first.
+ 	// Check if pipeline barriers are available and we are in a renderpass.

@@ -1,0 +1,135 @@
+diff --git a/dxvk/src/d3d11/d3d11_texture.cpp b/dxvk/src/d3d11/d3d11_texture.cpp
+index 2da6f5c..8ab537b 100644
+--- a/dxvk/src/d3d11/d3d11_texture.cpp
++++ b/dxvk/src/d3d11/d3d11_texture.cpp
+@@ -152,7 +152,8 @@ namespace dxvk {
+     }
+ 
+     if (Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE3D &&
+-        (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET))
++        (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET) &&
++        m_device->GetDXVKDevice()->supports2DViewsOf3D())
+       imageInfo.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+ 
+     // Swap chain back buffers need to be shader readable
+diff --git a/dxvk/src/dxvk/dxvk_context.cpp b/dxvk/src/dxvk/dxvk_context.cpp
+index 7ec7d78..c65645c 100644
+--- a/dxvk/src/dxvk/dxvk_context.cpp
++++ b/dxvk/src/dxvk/dxvk_context.cpp
+@@ -3706,7 +3706,7 @@ namespace dxvk {
+       imageUsage.flags |= VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT;
+     }
+ 
+-    if (image->info().type == VK_IMAGE_TYPE_3D)
++    if (image->info().type == VK_IMAGE_TYPE_3D && m_device->supports2DViewsOf3D())
+       imageUsage.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+ 
+     if (!ensureImageCompatibility(image, imageUsage)) {
+@@ -4554,7 +4554,7 @@ namespace dxvk {
+       dstUsage.flags |= VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT;
+     }
+ 
+-    if (dstImage->info().type == VK_IMAGE_TYPE_3D)
++    if (dstImage->info().type == VK_IMAGE_TYPE_3D && m_device->supports2DViewsOf3D())
+       dstUsage.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+ 
+     DxvkImageUsageInfo srcUsage = { };
+diff --git a/dxvk/src/dxvk/dxvk_device.cpp b/dxvk/src/dxvk/dxvk_device.cpp
+index 0ac710c..453afe5 100644
+--- a/dxvk/src/dxvk/dxvk_device.cpp
++++ b/dxvk/src/dxvk/dxvk_device.cpp
+@@ -36,6 +36,17 @@ namespace dxvk {
+ 
+     determineShaderOptions();
+ 
++    DxvkFormatQuery viewQuery = { };
++    viewQuery.format = VK_FORMAT_R8G8B8A8_UNORM;
++    viewQuery.type = VK_IMAGE_TYPE_3D;
++    viewQuery.tiling = VK_IMAGE_TILING_OPTIMAL;
++    viewQuery.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++    viewQuery.flags = VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
++    m_supports2DViewsOf3D = getFormatLimits(viewQuery).has_value();
++
++    if (!m_supports2DViewsOf3D)
++      Logger::info("Device: No 2D views of 3D images, render targets use depth planes");
++
+     if (env::getEnvVar("DXVK_SHADER_CACHE") != "0" && DxvkShader::getShaderDumpPath().empty())
+       m_shaderCache = DxvkShaderCache::getInstance();
+ 
+diff --git a/dxvk/src/dxvk/dxvk_device.h b/dxvk/src/dxvk/dxvk_device.h
+index a394c83..cff3961 100644
+--- a/dxvk/src/dxvk/dxvk_device.h
++++ b/dxvk/src/dxvk/dxvk_device.h
+@@ -240,6 +240,17 @@ namespace dxvk {
+       return m_adapter->getFormatLimits(query);
+     }
+ 
++    /**
++     * \brief Whether 3D images can be created 2D array compatible
++     *
++     * MoltenVK offers this only where Metal has placement heaps (Apple GPUs).
++     * Elsewhere, render target views of 3D images are 3D views that draw into
++     * the depth plane MoltenVK takes from baseArrayLayer.
++     */
++    bool supports2DViewsOf3D() const {
++      return m_supports2DViewsOf3D;
++    }
++
+ 
+     /**
+      * \brief Queries default shader compile options
+@@ -747,6 +758,8 @@ namespace dxvk {
+     
+     DxvkOptions                 m_options;
+ 
++    bool                        m_supports2DViewsOf3D = true;
++
+     Rc<DxvkInstance>            m_instance;
+     Rc<DxvkAdapter>             m_adapter;
+     Rc<vk::DeviceFn>            m_vkd;
+diff --git a/dxvk/src/dxvk/dxvk_image.cpp b/dxvk/src/dxvk/dxvk_image.cpp
+index b3d9254..8133d36 100644
+--- a/dxvk/src/dxvk/dxvk_image.cpp
++++ b/dxvk/src/dxvk/dxvk_image.cpp
+@@ -782,8 +782,15 @@ namespace dxvk {
+ 
+       case VK_IMAGE_TYPE_3D: {
+         if (type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) {
++          // Without 2D_ARRAY_COMPATIBLE (MoltenVK on AMD and Intel GPUs), a render
++          // target view of slices is a 3D view whose layer range names the depth
++          // planes: MoltenVK draws into the plane given by baseArrayLayer.
++          bool depthPlanes = !(m_image->info().flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT);
++
+           // Ensure that the image is actually compatible with 2D views
+-          if (!(m_image->info().flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT))
++          if (depthPlanes && (key.usage & ~(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
++                                          | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
++                                          | VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT)))
+             return nullptr;
+ 
+           // In case the view's native type is 3D, we can only create 2D compat
+@@ -796,6 +803,24 @@ namespace dxvk {
+             key.layerCount = type == VK_IMAGE_VIEW_TYPE_2D_ARRAY
+               ? m_image->mipLevelExtent(key.mipIndex).depth : 1u;
+           }
++
++          if (depthPlanes) {
++            key.viewType = VK_IMAGE_VIEW_TYPE_3D;
++
++            // A view that changes format or mip range becomes a Metal texture view,
++            // whose slice range must start at 0 for a 3D texture: plane 0 only.
++            if (key.format != m_image->info().format || key.mipCount != m_image->info().mipLevels) {
++              if (key.layerIndex || key.layerCount != m_image->mipLevelExtent(key.mipIndex).depth) {
++                static std::atomic<bool> s_warned = { false };
++
++                if (!s_warned.exchange(true))
++                  Logger::warn("DxvkImageView: Rendering to slice 0 of a 3D image, a view with another format or mip range cannot select a depth plane");
++              }
++
++              key.layerIndex = 0u;
++              key.layerCount = 1u;
++            }
++          }
+         } else if (type != VK_IMAGE_VIEW_TYPE_3D) {
+           return nullptr;
+         }

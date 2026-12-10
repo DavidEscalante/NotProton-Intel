@@ -1,0 +1,105 @@
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -355,6 +355,7 @@
+ // The frame between the last one interpolated and the color image, with MetalFX keeping the last frame itself
+ // (requiresPrevColorTexture, macOS 27). Ordered as the scales are, through the interpolator's fence.
+ void MVKCmdMetalFXScale::encodeFrameInterpolation(MVKCommandEncoder* cmdEncoder) {
++#if defined(__MAC_27_0)	// notproton: the macOS 27 SDK has these APIs; Xcode 16 builds without them
+ 	if (@available(macOS 27.0, iOS 27.0, *)) {
+ 		@autoreleasepool {
+ 			std::array<MTLPixelFormat, VK_METALFX_IMAGE_COUNT_MVK> formats;
+@@ -445,6 +446,7 @@
+ 			cmdEncoder->endCurrentMetalEncoding();
+ 		}
+ 	}
++#endif
+ }
+ 
+ // Where each image's region starts (DLSS's subrect bases), where the temporal scaler reads regions in place (macOS 27,
+@@ -585,6 +587,7 @@
+ 				made = [desc newTemporalScalerWithDevice: mtlDevice];
+ 				[desc release];
+ 			} else if (@available(macOS 26.0, iOS 26.0, *)) {
++#if defined(__MAC_26_0)	// notproton: the macOS 26 SDK has these APIs; Xcode 16 builds without them
+ 				MTLFXTemporalDenoisedScalerDescriptor* desc = [MTLFXTemporalDenoisedScalerDescriptor new];
+ 				desc.colorTextureFormat = formats[VK_METALFX_IMAGE_COLOR_MVK];
+ 				desc.depthTextureFormat = formats[VK_METALFX_IMAGE_DEPTH_MVK];
+@@ -606,6 +609,7 @@
+ 				desc.requiresSynchronousInitialization = YES;
+ 				made = [desc newTemporalDenoisedScalerWithDevice: mtlDevice];
+ 				[desc release];
++#endif
+ 			}
+ 			if (made) {
+ 				MVKLogInfo("MetalFX: %s upscaling %lux%lu to %lux%lu%s%s.", scalerType == VK_METALFX_SCALER_TYPE_TEMPORAL_MVK ? "temporal" : "denoised",
+@@ -668,6 +672,7 @@
+ 			setTemporalContentOffsets(temporal, displayMotion);
+ 			[temporal encodeToCommandBuffer: mtlCmdBuff];
+ 		} else if (@available(macOS 26.0, iOS 26.0, *)) {
++#if defined(__MAC_26_0)	// notproton: the macOS 26 SDK has these APIs; Xcode 16 builds without them
+ 			id<MTLFXTemporalDenoisedScaler> denoiser = (id<MTLFXTemporalDenoisedScaler>)scaler;
+ 			simd_float4x4 worldToView, viewToClip;
+ 			memcpy(&worldToView, _info.worldToViewMatrix, sizeof(worldToView));
+@@ -693,6 +698,7 @@
+ 			denoiser.worldToViewMatrix = worldToView;
+ 			denoiser.viewToClipMatrix = viewToClip;
+ 			[denoiser encodeToCommandBuffer: mtlCmdBuff];
++#endif
+ 		}
+ 		fxLock.unlock();
+ 		[mtlCmdBuff addCompletedHandler: ^(id<MTLCommandBuffer> mcb) { [scaler release]; }];
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -1022,16 +1022,20 @@
+ 	// MetalSharp: the MetalFX scalers of mvk_metalfx.h
+ 	if ([MTLFXTemporalScalerDescriptor supportsDevice: _mtlDevice] && [MTLFXSpatialScalerDescriptor supportsDevice: _mtlDevice]) {
+ 		strlcat(supportedProps12.driverInfo, " " VK_MVK_METALFX_DRIVER_INFO, VK_MAX_DRIVER_INFO_SIZE);
++#if defined(__MAC_26_0)	// notproton: the macOS 26 SDK has these APIs; Xcode 16 builds without them
+ 		if (@available(macOS 26.0, iOS 26.0, *)) {
+ 			if ([MTLFXTemporalDenoisedScalerDescriptor supportsDevice: _mtlDevice]) {
+ 				strlcat(supportedProps12.driverInfo, " " VK_MVK_METALFX_DENOISED_DRIVER_INFO, VK_MAX_DRIVER_INFO_SIZE);
+ 			}
+ 		}
++#endif
++#if defined(__MAC_27_0)	// notproton: the macOS 27 SDK has these APIs; Xcode 16 builds without them
+ 		if (@available(macOS 27.0, iOS 27.0, *)) {
+ 			if ([MTLFXFrameInterpolatorDescriptor supportsDevice: _mtlDevice]) {
+ 				strlcat(supportedProps12.driverInfo, " " VK_MVK_METALFX_INTERPOLATION_DRIVER_INFO, VK_MAX_DRIVER_INFO_SIZE);
+ 			}
+ 		}
++#endif
+ 	}
+ 	supportedProps12.conformanceVersion = testedCTSVer;
+ 	// Apple GPUs always flush 32-bit denormals and preserve 16-bit ones (measured: arithmetic, conversion and
+@@ -4429,6 +4433,7 @@
+ bool MVKPhysicalDevice::vertexValuesWork() const {
+ 	std::call_once(_vertexValuesOnce, [this]() {
+ 		if ( !_metalFeatures.shaderBarycentricCoordinates || _metalFeatures.mslVersion < SPIRV_CROSS_NAMESPACE::CompilerMSL::Options::make_msl_version(4) ) { return; }
++#if defined(__MAC_26_0)	// notproton: the macOS 26 SDK has these APIs; Xcode 16 builds without them
+ 		if (@available(macOS 26.0, *)) {
+ 			@autoreleasepool {
+ 				NSString* source = @"#include <metal_stdlib>\n"
+@@ -4480,6 +4485,7 @@
+ 				}
+ 			}
+ 		}
++#endif
+ 	});
+ 	return _vertexValuesWork;
+ }
+@@ -5978,6 +5984,7 @@
+ 
+ int32_t MVKDevice::acquireTexelBufferView(id<MTLBuffer> buffer, MTLTextureDescriptor* desc, NSUInteger offset,
+ 										  NSUInteger bytesPerRow, uint64_t* resourceID) {
++#if defined(__MAC_26_0)	// notproton: the macOS 26 SDK has these APIs; Xcode 16 builds without them
+ 	if (@available(macOS 26.0, iOS 26.0, *)) {
+ 		uint32_t index;
+ 		{
+@@ -6011,6 +6018,7 @@
+ 		*resourceID = rid._impl;
+ 		return (int32_t)index;
+ 	}
++#endif
+ 	return -1;
+ }
+ 

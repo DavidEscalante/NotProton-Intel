@@ -203,7 +203,11 @@ mkdir -p "$WINEPREFIX/drive_c/windows/system32/config"
 # in a game's launch options goes back to Wine's.
 # DirectX 10/11 stay on DXMT (straight to Metal); NOTPROTON_D3D11=dxvk in a game's launch
 # options sends them through DXVK instead, for games DXMT draws badly or slowly.
+# NOTPROTON_DXVK=3 uses DXVK 3 (tools/build-dxvk3.sh) instead of 1.10, with its own MoltenVK
+# for DirectX 9 and 11 alike.
 dxvk="$engine/lib/dxvk"
+[ "${NOTPROTON_DXVK-}" != 3 ] || [ ! -f "$engine/lib/dxvk3/x86_64-windows/d3d11.dll" ] \
+  || dxvk="$engine/lib/dxvk3"
 dxvk_dlls=""
 [ "${NOTPROTON_D3D9:-dxvk}" = wined3d ] || [ ! -f "$dxvk/x86_64-windows/d3d9.dll" ] \
   || dxvk_dlls="d3d9"
@@ -226,7 +230,8 @@ if [ -n "$dxvk_dlls" ]; then
   # Wine opens libMoltenVK.dylib by name, so a folder in DYLD_LIBRARY_PATH picks which one.
   # DirectX 9 needs the newer one (the engine's draws its shadow lookups black). DirectX 11
   # keeps the engine's: with the newer one it ran at half speed and crashed in 2 of 4 runs.
-  case " $dxvk_dlls " in *" d3d11 "*) ;; *)
+  # DXVK 3 is built for its MoltenVK and uses it for both.
+  case "${dxvk##*/} $dxvk_dlls " in "dxvk "*" d3d11 "*) ;; *)
     [ ! -f "$dxvk/moltenvk/libMoltenVK.dylib" ] \
       || export DYLD_LIBRARY_PATH="$dxvk/moltenvk${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" ;;
   esac

@@ -1,0 +1,18 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index bd97538e..e07b1f16 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -1961,6 +1961,13 @@ static bool shouldStartNewEncoder(MVKCommandUse prev, MVKCommandUse next) {
+ 	bool isDispatch = (cmdUse == kMVKCommandUseDispatch);
+ 	bool serialDispatch = isDispatch && _wantsSerialDispatch;
+ 	MTLDispatchType dispatchType = serialDispatch ? MTLDispatchTypeSerial : getDispatchType(cmdUse);
++	// NotProton: on AMD (non-Apple) GPUs, concurrent compute encoders made AMDRadeonX6000MTLDriver recurse without end
++	// in amdMtl_GFX10_ComputeCmdSplitSegmentCallback (Dumpster Gang with DXVK 3, from seconds to many minutes in):
++	// a command ran past the end of the driver's command segment, which it then kept splitting. Serial ones didn't,
++	// with each encoder's execution status asked for (MVKQueue::getMTLCommandBuffer()). MVK_CONFIG_CONCURRENT_DISPATCH
++	// (0 or 1) overrides it.
++	static const int concurrentEnv = (int)mvkGetEnvVarNumber("MVK_CONFIG_CONCURRENT_DISPATCH", -1);
++	if (concurrentEnv == 0 || (concurrentEnv < 0 && !isAppleGPU())) { dispatchType = MTLDispatchTypeSerial; }
+ 	if (!_mtlComputeEncoder || shouldStartNewEncoder(_mtlComputeEncoderUse, cmdUse) ||
+ 		(isDispatch && _mtlComputeEncoderSerial != (dispatchType == MTLDispatchTypeSerial))) {
+ 		needWaits = true;

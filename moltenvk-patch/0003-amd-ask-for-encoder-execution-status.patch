@@ -1,0 +1,17 @@
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+@@ -356,7 +356,13 @@
+ 	MTLCommandBufferDescriptor* mtlCmdBuffDesc = [MTLCommandBufferDescriptor new];	// temp retain
+ 	mtlCmdBuffDesc.retainedReferences = retainRefs;
+ 	// METALSHARP_TRACE=gpu also asks for each encoder's state, so a failed command buffer names the pass that failed.
+-	if (getMVKConfig().debugMode || MVK_MS_TRACE_ON(GPU)) {
++	// NotProton: on AMD (non-Apple) GPUs, encoders without execution status hung the GPU (Dumpster Gang with DXVK 3:
++	// within seconds with serial compute encoders, within minutes with concurrent ones), and AMDRadeonX6000MTLDriver
++	// recursed without end splitting compute work. Asking for each encoder's status stopped both, at little cost.
++	// MVK_CONFIG_ENCODER_EXECUTION_STATUS (0 or 1) overrides it.
++	static const int encStatusEnv = (int)mvkGetEnvVarNumber("MVK_CONFIG_ENCODER_EXECUTION_STATUS", -1);
++	bool encStatus = encStatusEnv >= 0 ? encStatusEnv != 0 : !getPhysicalDevice()->getMTLDeviceCapabilities().isAppleGPU;
++	if (getMVKConfig().debugMode || MVK_MS_TRACE_ON(GPU) || encStatus) {
+ 		mtlCmdBuffDesc.errorOptions |= MTLCommandBufferErrorOptionEncoderExecutionStatus;
+ 	}
+ 	mtlCmdBuff = [_mtlQueue commandBufferWithDescriptor: mtlCmdBuffDesc];
